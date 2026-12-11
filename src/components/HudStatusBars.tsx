@@ -1,0 +1,119 @@
+import React, { useState } from 'react';
+import { Sparkles } from 'lucide-react';
+import { FactionId } from '../types/shaiya';
+
+interface GoddessBlessingBarProps {
+  luzPoints: number;
+  furiaPoints: number;
+  playerFaction: FactionId;
+}
+
+export const GoddessBlessingBar: React.FC<GoddessBlessingBarProps> = ({
+  luzPoints,
+  furiaPoints,
+  playerFaction,
+}) => {
+  const [expanded, setExpanded] = useState(false);
+  const total = Math.max(1, luzPoints + furiaPoints);
+  const luzPct = Math.round((luzPoints / total) * 100);
+  const furiaPct = 100 - luzPct;
+  const leader: FactionId = luzPoints >= furiaPoints ? 'luz' : 'furia';
+  const playerHasBuff = leader === playerFaction;
+
+  return (
+    <div className="pointer-events-auto relative flex flex-col items-center">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        title="Bendición de la Diosa Etain (Luz vs Furia)"
+        className="flex flex-col items-center gap-0.5 px-2 py-0.5 rounded bg-[#14100c]/88 border border-[#7c6335] hover:border-[#e6be69] shadow-md transition-colors"
+      >
+        <div className="flex items-center gap-1.5 text-[9px] lg:text-[10px] leading-none font-semibold">
+          <span className="text-[#7dd3fc]">Luz {luzPct}%</span>
+          <span className="flex items-center gap-0.5 text-[#f7d87c]">
+            <Sparkles className="w-2.5 h-2.5 text-[#fde047]" />
+            Bendición de la Diosa
+          </span>
+          <span className="text-[#fca5a5]">Furia {furiaPct}%</span>
+        </div>
+
+        {/* Dual Faction Tug-of-War Gauge */}
+        <div className="relative w-[176px] min-[480px]:w-[220px] lg:w-[270px] h-[7px] lg:h-[8px] rounded-full bg-[#1a1110] border border-[#5f4c29] overflow-hidden flex">
+          <div
+            className="h-full bg-gradient-to-r from-[#1d4ed8] via-[#38bdf8] to-[#93c5fd] transition-[width] duration-300"
+            style={{ width: `${luzPct}%` }}
+          />
+          <div
+            className="h-full bg-gradient-to-r from-[#f87171] via-[#dc2626] to-[#7f1d1d] transition-[width] duration-300"
+            style={{ width: `${furiaPct}%` }}
+          />
+          {/* Goddess Etain Center Emblem */}
+          <span
+            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rotate-45 bg-[#fde047] border border-[#1a130b] shadow-[0_0_6px_#fde047]"
+            style={{ left: `${luzPct}%` }}
+          />
+        </div>
+      </button>
+
+      {expanded && (
+        <div className="mt-1 w-[245px] p-2 rounded shaiya-panel border border-[#8e6f38] text-[10.5px] space-y-1 z-40 shadow-xl">
+          <div className="font-semibold text-[#fde68a] flex items-center justify-between">
+            <span>Bendición de Etain</span>
+            <span className={playerHasBuff ? 'text-[#4ade80]' : 'text-[#fca5a5]'}>
+              {playerHasBuff ? 'Activa para tu facción' : 'Dominada por el rival'}
+            </span>
+          </div>
+          <div className="flex justify-between text-[#bae6fd]">
+            <span>Alianza de la Luz:</span>
+            <span className="font-shaiya-num">{luzPoints.toLocaleString()} pts ({luzPct}%)</span>
+          </div>
+          <div className="flex justify-between text-[#fecaca]">
+            <span>Unión de la Furia:</span>
+            <span className="font-shaiya-num">{furiaPoints.toLocaleString()} pts ({furiaPct}%)</span>
+          </div>
+          <div className="text-[10px] text-[#cbb88c] border-t border-[#4b3c23] pt-1">
+            Derrota monstruos para sumar puntos a tu facción (+10% EXP y +5% HP/MP al liderar).
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+interface ExpProgressBarProps {
+  exp: number;
+  maxExp: number;
+  level: number;
+}
+
+export const ExpProgressBar: React.FC<ExpProgressBarProps> = ({ exp, maxExp, level }) => {
+  const safeMax = Math.max(1, maxExp);
+  const pct = Math.max(0, Math.min(100, (exp / safeMax) * 100));
+
+  return (
+    <div className="pointer-events-auto w-full pt-0.5">
+      <div className="relative w-full h-[14px] lg:h-[16px] rounded-[3px] bg-[#0e0b08]/92 border border-[#7c6335] overflow-hidden shadow-[0_2px_8px_rgba(0,0,0,0.85)]">
+        {/* Sapphire-Gold Shaiya EXP Fill */}
+        <div
+          className="h-full bg-gradient-to-r from-[#243b8a] via-[#3d64d8] to-[#f4c553] transition-[width] duration-200"
+          style={{ width: `${pct}%` }}
+        />
+
+        {/* Classic 10-segment Shaiya tick dividers */}
+        <div className="pointer-events-none absolute inset-0 flex">
+          {Array.from({ length: 10 }, (_, idx) => (
+            <div
+              key={idx}
+              className="flex-1 border-r border-black/45 last:border-r-0"
+            />
+          ))}
+        </div>
+
+        {/* Centered EXP Text */}
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-2 text-[9px] lg:text-[10px] font-shaiya-num font-semibold text-white drop-shadow-[0_1px_2px_rgba(0,0,0,1)]">
+          EXP {exp.toLocaleString()} / {safeMax.toLocaleString()} ({pct.toFixed(2)}%) · Nv.{level}
+        </div>
+      </div>
+    </div>
+  );
+};
