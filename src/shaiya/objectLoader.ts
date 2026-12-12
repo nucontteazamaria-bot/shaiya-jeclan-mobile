@@ -1,0 +1,326 @@
+import * as THREE from 'three';
+import { BinaryReader, DecodedTexture, float16ToFloat32, readShaiya16Texture } from './binUtils';
+
+export interface ShaiyaObjectsWorld {
+  group: THREE.Group;
+  totalInstances: number;
+  updateVisibility: (playerX: number, playerZ: number, force?: boolean) => void;
+  dispose: () => void;
+}
+
+const OBJ_VERT = /* glsl */ `
+out vec2 vUv;
+out float vLight;
+out float vDist;
+
+void main() {
+  #ifdef USE_INSTANCING
+    mat4 instM = instanceMatrix;
+  #else
+    mat4 instM = mat4(1.0);
+  #endif
+  vec4 wp = instM * vec4(position, 1.0);
+  vec4 mvPos = modelViewMatrix * wp;
+  gl_Position = projectionMatrix * mvPos;
+  vec3 n = normalize(mat3(instM) * normal);
+  vLight = 0.55 + 0.45 * abs(dot(n, normalize(vec3(-0.45, 0.80, 0.35))));
+  vUv = uv;
+  vDist = -mvPos.z;
+}
+`;
+
+const OBJ_FRAG = /* glsl */ `
+precision mediump float;
+
+in vec2 vUv;
+in float vLight;
+in float vDist;
+
+uniform sampler2D uTex;
+uniform float uUseTex;
+uniform float uCut;
+uniform vec3 uFog;
+
+out vec4 fragColor;
+
+void main() {
+  vec4 c = uUseTex > 0.5 ? texture(uTex, vUv) : vec4(0.62, 0.60, 0.56, 1.0);
+  if (c.a < uCut) discard;
+  float f = clamp((vDist - 350.0) / 1400.0, 0.0, 1.0);
+  fragColor = vec4(mix(c.rgb * vLight, uFog, f * f), 1.0);
+}
+`;
+
+interface SubmeshData {
+  geometry: THREE.BufferGeometry;
+  texIndex: number;
+}
+
+interface ModelBucket {
+  radius: number;
+  submeshes: SubmeshData[];
+  allMatrices: Float32Array[]; // 16-float matrices per instance of this model
+  positions: Float32Array;     // [x, z, x, z, ...] flat for distance checks
+  instMeshes: THREE.InstancedMesh[];
+}
+
+export async function loadShaiyaObjects(
+  url = '/shaiya/objects2_1.bin',
+  fogColor = new THREE.Color(0.3, 0.46, 0.62),
+  maxDist = 560
+): Promise<ShaiyaObjectsWorld> {
+  const makeEmptyObjects = (): ShaiyaObjectsWorld => ({
+    group: new THREE.Group(),
+    totalInstances: 0,
+    updateVisibility: () => {},
+    dispose: () => {},
+  });
+
+  const res = await fetch(url);
+  const contentType = res.headers.get('content-type')?.toLowerCase() ?? '';
+  if (!res.ok || contentType.includes('text/html')) {
+    return makeEmptyObjects();
+  }
+  const buf = await res.arrayBuffer();
+  if (buf.byteLength < 12) {
+    return makeEmptyObjects();
+  }
+  const r = new BinaryReader(buf);
+
+  const magic = r.readTag(4);
+  if (magic !== 'OBJ2') {
+    return makeEmptyObjects();
+  }
+
+  const nt = r.readInt32();
+  const textures: (DecodedTexture | null)[] = [];
+  for (let i = 0; i < nt; i++) {
+    textures.push(readShaiya16Texture(r, THREE.RepeatWrapping));
+  }
+
+  const nm = r.readInt32();
+  const modelRadii = new Float32Array(nm);
+  const modelSubs: SubmeshData[][] = new Array(nm);
+
+  for (let m = 0; m < nm; m++) {
+    modelRadii[m] = r.readFloat32();
+    const nsub = r.readInt32();
+    const subs: SubmeshData[] = [];
+    for (let s = 0; s < nsub; s++) {
+      const texIdx = r.readInt32();
+      const nv = r.readInt32();
+      const ni = r.readInt32();
+
+      const pos = new Float32Array(nv * 3);
+      const norm = new Float32Array(nv * 3);
+      const uv = new Float32Array(nv * 2);
+
+      for (let i = 0; i < nv; i++) {
+        pos[i * 3] = r.readFloat32();
+        pos[i * 3 + 1] = r.readFloat32();
+        pos[i * 3 + 2] = r.readFloat32();
+        const nx = r.readInt8() / 127;
+        const ny = r.readInt8() / 127;
+        const nz = r.readInt8() / 127;
+        r.skip(1); // pad int8
+        norm[i * 3] = nx;
+        norm[i * 3 + 1] = ny;
+        norm[i * 3 + 2] = nz;
+        uv[i * 2] = float16ToFloat32(r.readUint16());
+        uv[i * 2 + 1] = float16ToFloat32(r.readUint16());
+      }
+
+      const idx = new Uint16Array(ni);
+      for (let i = 0; i < ni; i++) {
+        idx[i] = r.readUint16();
+      }
+
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geom.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+      geom.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      geom.setIndex(new THREE.BufferAttribute(idx, 1));
+      geom.computeBoundingSphere();
+
+      subs.push({
+        geometry: geom,
+        texIndex: texIdx >= 0 && texIdx < nt ? texIdx : -1,
+      });
+    }
+    modelSubs[m] = subs;
+  }
+
+  const numInst = r.readInt32();
+  const bucketsRaw: { radius: number; subs: SubmeshData[]; mats: Float32Array[] }[] = [];
+  for (let m = 0; m < nm; m++) {
+    bucketsRaw.push({ radius: modelRadii[m], subs: modelSubs[m], mats: [] });
+  }
+
+  const isMap42 = url.includes('objects2_42');
+
+  for (let i = 0; i < numInst; i++) {
+    let model = r.readInt32();
+    if (model < 0 || model >= nm) model = 0;
+    const px = r.readFloat32();
+    const py = r.readFloat32();
+    const pz = r.readFloat32();
+    const fx = r.readFloat32();
+    const fy = r.readFloat32();
+    const fz = r.readFloat32();
+    const ux = r.readFloat32();
+    const uy = r.readFloat32();
+    const uz = r.readFloat32();
+
+    // Open a clean top-landing entryway on Map 42's South wooden balcony for the staircase
+    if (isMap42 && model === 34 && py > 10.5 && Math.hypot(px - 1.78, pz + 2.31) < 0.45) {
+      continue;
+    }
+
+    // MakeWorldMatrix: right = normalize(cross(up, fwd)), up' = cross(fwd, right)
+    let rx = uy * fz - uz * fy;
+    let ry = uz * fx - ux * fz;
+    let rz = ux * fy - uy * fx;
+    const rl = Math.hypot(rx, ry, rz);
+    if (rl < 1e-6) {
+      rx = 1;
+      ry = 0;
+      rz = 0;
+    } else {
+      rx /= rl;
+      ry /= rl;
+      rz /= rl;
+    }
+    const vx = fy * rz - fz * ry;
+    const vy = fz * rx - fx * rz;
+    const vz = fx * ry - fy * rx;
+
+    const mat = new Float32Array(16);
+    mat[0] = rx; mat[1] = ry; mat[2] = rz; mat[3] = 0;
+    mat[4] = vx; mat[5] = vy; mat[6] = vz; mat[7] = 0;
+    mat[8] = fx; mat[9] = fy; mat[10] = fz; mat[11] = 0;
+    mat[12] = px; mat[13] = py; mat[14] = pz; mat[15] = 1;
+    bucketsRaw[model].mats.push(mat);
+  }
+
+  // Create one Material per texture (shared across submeshes)
+  const fallbackTex = new THREE.DataTexture(new Uint8Array([158, 153, 143, 255]), 1, 1, THREE.RGBAFormat);
+  fallbackTex.needsUpdate = true;
+
+  const matCache = new Map<number, THREE.ShaderMaterial>();
+  const getMat = (texIdx: number): THREE.ShaderMaterial => {
+    const cached = matCache.get(texIdx);
+    if (cached) return cached;
+    const dt = texIdx >= 0 ? textures[texIdx] : null;
+    const mat = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: OBJ_VERT,
+      fragmentShader: OBJ_FRAG,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uTex: { value: dt ? dt.texture : fallbackTex },
+        uUseTex: { value: dt ? 1.0 : 0.0 },
+        uCut: { value: dt && dt.cutout ? 0.34 : 0.0 },
+        uFog: { value: fogColor },
+      },
+    });
+    matCache.set(texIdx, mat);
+    return mat;
+  };
+
+  const group = new THREE.Group();
+  const buckets: ModelBucket[] = [];
+  const tmpMat = new THREE.Matrix4();
+
+  for (let m = 0; m < nm; m++) {
+    const raw = bucketsRaw[m];
+    const count = raw.mats.length;
+    if (count === 0 || raw.subs.length === 0) continue;
+
+    const positions = new Float32Array(count * 2);
+    for (let k = 0; k < count; k++) {
+      positions[k * 2] = raw.mats[k][12];
+      positions[k * 2 + 1] = raw.mats[k][14];
+    }
+
+    const instMeshes: THREE.InstancedMesh[] = [];
+    for (const sub of raw.subs) {
+      const im = new THREE.InstancedMesh(sub.geometry, getMat(sub.texIndex), count);
+      im.frustumCulled = false;
+      for (let k = 0; k < count; k++) {
+        tmpMat.fromArray(raw.mats[k]);
+        im.setMatrixAt(k, tmpMat);
+      }
+      im.instanceMatrix.needsUpdate = true;
+      instMeshes.push(im);
+      group.add(im);
+    }
+
+    buckets.push({
+      radius: raw.radius,
+      submeshes: raw.subs,
+      allMatrices: raw.mats,
+      positions,
+      instMeshes,
+    });
+  }
+
+  let lastUpdateX = 1e9;
+  let lastUpdateZ = 1e9;
+
+  const updateVisibility = (playerX: number, playerZ: number, force = false) => {
+    const dx = playerX - lastUpdateX;
+    const dz = playerZ - lastUpdateZ;
+    if (!force && dx * dx + dz * dz < 144) {
+      return; // Re-cull every 12m moved
+    }
+    lastUpdateX = playerX;
+    lastUpdateZ = playerZ;
+
+    for (const b of buckets) {
+      const lim = maxDist + b.radius;
+      const lim2 = lim * lim;
+      let active = 0;
+      const total = b.allMatrices.length;
+
+      for (let k = 0; k < total; k++) {
+        const ox = b.positions[k * 2] - playerX;
+        const oz = b.positions[k * 2 + 1] - playerZ;
+        if (ox * ox + oz * oz <= lim2) {
+          if (active !== k) {
+            tmpMat.fromArray(b.allMatrices[k]);
+            for (const im of b.instMeshes) {
+              im.setMatrixAt(active, tmpMat);
+            }
+          } else {
+            tmpMat.fromArray(b.allMatrices[k]);
+            for (const im of b.instMeshes) {
+              im.setMatrixAt(active, tmpMat);
+            }
+          }
+          active++;
+        }
+      }
+
+      for (const im of b.instMeshes) {
+        im.count = active;
+        im.visible = active > 0;
+        if (active > 0) im.instanceMatrix.needsUpdate = true;
+      }
+    }
+  };
+
+  return {
+    group,
+    totalInstances: numInst,
+    updateVisibility,
+    dispose: () => {
+      for (const b of buckets) {
+        for (const s of b.submeshes) s.geometry.dispose();
+        for (const im of b.instMeshes) im.dispose();
+      }
+      for (const mat of matCache.values()) mat.dispose();
+      for (const dt of textures) dt?.texture.dispose();
+      fallbackTex.dispose();
+    },
+  };
+}
