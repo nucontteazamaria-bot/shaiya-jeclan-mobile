@@ -693,6 +693,20 @@ export default function App() {
   const [resolutionPreset, setResolutionPreset] = useState<ResolutionPreset>(loadInitialResolution);
   const [guild, setGuild] = useState<GuildState>(loadInitialGuild);
   const [cameraSensitivity, setCameraSensitivity] = useState(1.0);
+  const [screenOrientation, setScreenOrientation] = useState<'landscape' | 'portrait'>(() => {
+    return (localStorage.getItem('shaiya_screen_orientation') as 'landscape' | 'portrait') || 'landscape';
+  });
+  const handleToggleOrientation = () => {
+    sfx.playUiClick();
+    const next = screenOrientation === 'landscape' ? 'portrait' : 'landscape';
+    setScreenOrientation(next);
+    localStorage.setItem('shaiya_screen_orientation', next);
+    try {
+      if (screen.orientation && typeof (screen.orientation as any).lock === 'function') {
+        (screen.orientation as any).lock(next === 'portrait' ? 'portrait' : 'landscape').catch(() => {});
+      }
+    } catch {}
+  };
 
   const tabSessionSuffixRef = useRef<string>(
     `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
@@ -4514,7 +4528,7 @@ export default function App() {
   );
 
   return (
-    <div className="relative w-full h-full overflow-hidden bg-[#0e0c09]">
+    <div className={`relative w-full h-full overflow-hidden bg-[#0e0c09] ${screenOrientation === 'portrait' ? 'max-w-[480px] mx-auto border-x border-[#554020] shadow-2xl' : ''}`}>
       <OfflineIndicator />
       {/* 3D Shaiya World */}
       <ShaiyaWorldCanvas
@@ -5948,6 +5962,8 @@ export default function App() {
             setResolutionPreset(preset);
           }}
           onChangeSensitivity={setCameraSensitivity}
+          screenOrientation={screenOrientation}
+          onToggleOrientation={handleToggleOrientation}
           onExitToCharacterSelect={handleExitToCharacterSelect}
           onExitGame={handleExitGame}
         />

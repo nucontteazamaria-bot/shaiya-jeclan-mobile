@@ -160,6 +160,10 @@ export type UiKey =
   | 'opt.controlsTitle'
   | 'opt.touchButtons'
   | 'opt.cameraSensitivity'
+  | 'opt.screenOrientation'
+  | 'opt.orientation.landscape'
+  | 'opt.orientation.portrait'
+  | 'opt.orientation.toggle'
   | 'opt.returnCharSelect'
   | 'opt.logoutAccount'
   // Status Window
@@ -799,6 +803,10 @@ export const UI_STRINGS: Record<AppLanguage, Record<UiKey, string>> = {
     'opt.controlsTitle': 'Controles Móvil / Cámara',
     'opt.touchButtons': 'Botones táctiles',
     'opt.cameraSensitivity': 'Sensibilidad de cámara',
+    'opt.screenOrientation': 'Orientación de Pantalla',
+    'opt.orientation.landscape': 'Horizontal (Paisaje)',
+    'opt.orientation.portrait': 'Vertical (Retrato)',
+    'opt.orientation.toggle': 'Girar Pantalla',
     'opt.returnCharSelect': 'Cambiar personaje',
     'opt.logoutAccount': 'Cerrar sesión',
 
@@ -1440,6 +1448,10 @@ export const UI_STRINGS: Record<AppLanguage, Record<UiKey, string>> = {
     'opt.controlsTitle': 'Touch & Camera Controls',
     'opt.touchButtons': 'Touch buttons',
     'opt.cameraSensitivity': 'Camera sensitivity',
+    'opt.screenOrientation': 'Screen Orientation',
+    'opt.orientation.landscape': 'Landscape',
+    'opt.orientation.portrait': 'Portrait',
+    'opt.orientation.toggle': 'Rotate Screen',
     'opt.returnCharSelect': 'Switch character',
     'opt.logoutAccount': 'Log out',
 
@@ -2081,6 +2093,10 @@ export const UI_STRINGS: Record<AppLanguage, Record<UiKey, string>> = {
     'opt.controlsTitle': 'Controale Tactile / Cameră',
     'opt.touchButtons': 'Butoane tactile',
     'opt.cameraSensitivity': 'Sensibilitate cameră',
+    'opt.screenOrientation': 'Orientare Ecran',
+    'opt.orientation.landscape': 'Orizontal',
+    'opt.orientation.portrait': 'Vertical',
+    'opt.orientation.toggle': 'Rotește Ecranul',
     'opt.returnCharSelect': 'Schimbă personajul',
     'opt.logoutAccount': 'Deconectare',
 

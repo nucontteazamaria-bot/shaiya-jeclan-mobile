@@ -206,6 +206,8 @@ interface GameWindowsProps {
   onChangeSfxVolume: (val: number) => void;
   onChangeResolution: (preset: ResolutionPreset) => void;
   onChangeSensitivity: (val: number) => void;
+  screenOrientation: 'landscape' | 'portrait';
+  onToggleOrientation: () => void;
   onExitToCharacterSelect: () => void;
   onExitGame: () => void;
 }
@@ -317,6 +319,8 @@ export const GameWindows: React.FC<GameWindowsProps> = ({
   onChangeSfxVolume,
   onChangeResolution,
   onChangeSensitivity,
+  screenOrientation,
+  onToggleOrientation,
   onExitToCharacterSelect,
   onExitGame,
 }) => {
@@ -3100,6 +3104,24 @@ export const GameWindows: React.FC<GameWindowsProps> = ({
                 onChange={(e) => onChangeSensitivity(Number(e.target.value))}
                 className="w-full accent-[#d4a94d]"
               />
+            </div>
+
+            {/* Screen Orientation Toggle */}
+            <div className="flex items-center justify-between shaiya-subbox px-2.5 py-2">
+              <div className="space-y-0.5">
+                <span className="font-semibold text-[#f3cf72]">{t('opt.screenOrientation')}</span>
+                <p className="text-[10px] text-[#cbb88c]">
+                  {screenOrientation === 'landscape' ? t('opt.orientation.landscape') : t('opt.orientation.portrait')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onToggleOrientation}
+                className="shaiya-btn px-3 py-1.5 rounded-sm text-[10.5px] font-semibold flex items-center gap-1.5"
+              >
+                <span>🔄</span>
+                <span>{t('opt.orientation.toggle')}</span>
+              </button>
             </div>
 
             {/* Exit Controls */}
