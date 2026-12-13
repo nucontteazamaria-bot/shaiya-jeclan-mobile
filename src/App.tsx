@@ -1150,10 +1150,14 @@ export default function App() {
         appendChat('sistema', formatUiText(langRef.current, 'msg.itemMailTaken', { slot }), '#fde047');
       },
       onDisconnected: (reason) => {
-        networkModeRef.current = 'local';
-        setNetworkMode('local');
-        setSrvRemotePlayers([]);
-        appendChat('sistema', formatUiText(langRef.current, 'msg.netDisconnected', { reason }), '#fca5a5');
+        if (networkModeRef.current === 'online') {
+          appendChat('sistema', `[Shaiya Net] Conexión online interrumpida: ${reason}. Comprueba que ps_game esté activo en el servidor.`, '#fca5a5');
+        } else {
+          networkModeRef.current = 'local';
+          setNetworkMode('local');
+          setSrvRemotePlayers([]);
+          appendChat('sistema', formatUiText(langRef.current, 'msg.netDisconnected', { reason }), '#fca5a5');
+        }
       },
     });
   }, [L, appendChat]);
@@ -4883,11 +4887,9 @@ export default function App() {
                   setNetworkMode('online');
                 } catch (err) {
                   console.warn('Online enterWorld failed:', err);
-                  networkModeRef.current = 'local';
-                  setNetworkMode('local');
                   appendChat(
                     'sistema',
-                    `[Shaiya Net] Conexión con ps_game reseteada o inaccesible (${err instanceof Error ? err.message : 'timeout'}). Entrando al modo local offline.`,
+                    `[Shaiya Net] Error al entrar al mundo online (${err instanceof Error ? err.message : 'timeout'}). Comprueba que ps_game esté activo en el servidor.`,
                     '#fca5a5'
                   );
                 }
