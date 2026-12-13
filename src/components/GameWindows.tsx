@@ -1,0 +1,3137 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { PlayerAppearance } from '../game/ShaiyaWorldCanvas';
+import {
+  CustomGlbCostumeMeta,
+  GuildState,
+  InventoryItem,
+  ItemMailEntry,
+  MallItem,
+  MallTab,
+  PlayerStats,
+  QuestEntry,
+  ResolutionPreset,
+  ServerMallProductInfo,
+  SkillCategory,
+  SkillDef,
+  WindowId,
+} from '../types/shaiya';
+import { WindowStateMap } from './BottomMenuDock';
+import { CharacterPedestalPreview } from './CharacterPedestalPreview';
+import { PWAInstallButton } from './PWAInstallButton';
+import { ItemSpriteIcon, SkillArtIcon } from './SkillIconSvg';
+import { useI18n } from '../i18n/I18nContext';
+import { formatUiText } from '../i18n/uiStrings';
+import { AppLanguage, LANGUAGE_OPTIONS } from '../i18n/types';
+import {
+  translateClassName,
+  translateGuildRank,
+  translateItemDescription,
+  translateItemName,
+  translateMallTab,
+  translateMapName,
+  translateModeLabel,
+  translateQuest,
+  translateSkill,
+  translateSlotKind,
+} from '../i18n/gameEntities';
+
+interface WindowFrameProps {
+  id: WindowId;
+  title: string;
+  zIndex: number;
+  defaultPos: { x: number; y: number };
+  widthClass: string;
+  onFocus: (id: WindowId) => void;
+  onMinimize: (id: WindowId) => void;
+  onClose: (id: WindowId) => void;
+  children: React.ReactNode;
+}
+
+const WindowFrame: React.FC<WindowFrameProps> = ({
+  id,
+  title,
+  zIndex,
+  defaultPos,
+  widthClass,
+  onFocus,
+  onMinimize,
+  onClose,
+  children,
+}) => {
+  const { t } = useI18n();
+  const [offset, setOffset] = useState(defaultPos);
+  const [viewport, setViewport] = useState(() => ({
+    w: typeof window !== 'undefined' ? window.innerWidth : 1024,
+    h: typeof window !== 'undefined' ? window.innerHeight : 768,
+  }));
+  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+
+  useEffect(() => {
+    const onResize = () => {
+      setViewport({ w: window.innerWidth, h: window.innerHeight });
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const isMobileViewport = viewport.w < 768 || viewport.h < 540;
+
+  const onHeaderPointerDown = (e: React.PointerEvent) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    onFocus(id);
+    dragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: offset.x,
+      origY: offset.y,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const onHeaderPointerMove = (e: React.PointerEvent) => {
+    if (!dragRef.current) return;
+    const dx = e.clientX - dragRef.current.startX;
+    const dy = e.clientY - dragRef.current.startY;
+    setOffset({
+      x: Math.max(-220, Math.min(viewport.w - 180, dragRef.current.origX + dx)),
+      y: Math.max(0, Math.min(viewport.h - 140, dragRef.current.origY + dy)),
+    });
+  };
+
+  const onHeaderPointerUp = () => {
+    dragRef.current = null;
+  };
+
+  return (
+    <div
+      onPointerDown={() => onFocus(id)}
+      style={{
+        zIndex,
+        left: !isMobileViewport ? `${offset.x}px` : '50%',
+        top: !isMobileViewport ? `${offset.y}px` : '48%',
+        transform: !isMobileViewport ? 'none' : 'translate(-50%, -50%)',
+      }}
+      className={`pointer-events-auto fixed ${widthClass} max-w-[calc(100vw-16px)] max-h-[calc(100dvh-100px)] flex flex-col shaiya-panel rounded-md overflow-hidden`}
+    >
+      <div
+        onPointerDown={onHeaderPointerDown}
+        onPointerMove={onHeaderPointerMove}
+        onPointerUp={onHeaderPointerUp}
+        onPointerCancel={onHeaderPointerUp}
+        className="shaiya-header flex items-center justify-between px-3 py-1.5 cursor-grab active:cursor-grabbing select-none shrink-0"
+      >
+        <div className="w-12" />
+        <h2 className="text-[13px] font-semibold text-[#f3e4be] tracking-wide truncate">
+          {title}
+        </h2>
+        <div className="flex items-center gap-1 w-12 justify-end">
+          <button
+            type="button"
+            onClick={() => onMinimize(id)}
+            className="w-6 h-6 flex items-center justify-center rounded-sm text-xs font-bold text-[#e5cb84] hover:bg-[#493b24]"
+            title={t('common.minimize')}
+          >
+            –
+          </button>
+          <button
+            type="button"
+            onClick={() => onClose(id)}
+            className="w-6 h-6 flex items-center justify-center rounded-sm text-sm font-bold text-[#e5cb84] hover:bg-[#5c2520]"
+            title={t('common.close')}
+          >
+            ×
+          </button>
+        </div>
+      </div>
+
+      <div className="shaiya-scroll overflow-y-auto p-2.5 text-xs">{children}</div>
+    </div>
+  );
+};
+
+interface GameWindowsProps {
+  windowStates: WindowStateMap;
+  zOrder: WindowId[];
+  player: PlayerStats;
+  appearance: PlayerAppearance;
+  skills: SkillDef[];
+  hotbarSlots?: (string | null)[];
+  mallItems: MallItem[];
+  serverMallProducts?: ServerMallProductInfo[];
+  itemMailEntries?: ItemMailEntry[];
+  warehouseItems?: InventoryItem[];
+  inventory: InventoryItem[];
+  customGlbCostumes?: CustomGlbCostumeMeta[];
+  onUploadCustomGlb?: (file: File) => Promise<void>;
+  onSelectCustomGlb?: (id: string | null) => void;
+  onUpdateCustomGlb?: (id: string, patch: Partial<CustomGlbCostumeMeta>) => void;
+  onDeleteCustomGlb?: (id: string) => void;
+  quests: QuestEntry[];
+  guild: GuildState;
+  touchControlsEnabled: boolean;
+  soundMuted: boolean;
+  musicVolume: number;
+  ambientVolume: number;
+  sfxVolume: number;
+  resolutionPreset: ResolutionPreset;
+  cameraSensitivity: number;
+  onFocus: (id: WindowId) => void;
+  onMinimize: (id: WindowId) => void;
+  onClose: (id: WindowId) => void;
+  onOpenWindow: (id: WindowId) => void;
+  onAllocateStat: (stat: 'str' | 'rec' | 'int' | 'wis' | 'dex' | 'luc') => void;
+  onUpgradeSkill: (skillId: string) => void;
+  onCastSkill: (skillId: string) => void;
+  onAssignSkillSlot?: (skillId: string, slotIndex: number) => void;
+  onBuyMallItem: (item: MallItem, equipNow?: boolean) => void;
+  onGiftMallItem?: (item: MallItem, targetName: string) => void;
+  onTakeItemMail?: (slot: number) => void;
+  onRefreshItemMail?: () => void;
+  onDepositWarehouse?: (item: InventoryItem) => void;
+  onWithdrawWarehouse?: (item: InventoryItem) => void;
+  onUseInventoryItem: (itemId: string) => void;
+  onEnchantItem: (itemId: string, lapisiaId?: string) => void;
+  onRepairItem?: (itemId: string | 'all') => void;
+  onLinkLapis?: (lapisId: string, equipId: string, hammerId?: string) => void;
+  onExtractLapis?: (equipId: string, gemIndex: number | 'all', hammerId?: string) => void;
+  onSellItem: (itemId: string) => void;
+  onRecreateItem: (itemId: string) => void;
+  onCreateGuild: (name: string) => void;
+  onLeaveGuild: () => void;
+  onUpdateGuildNotice: (notice: string) => void;
+  onToggleTouchControls: () => void;
+  onToggleMute: () => void;
+  onChangeMusicVolume: (val: number) => void;
+  onChangeAmbientVolume: (val: number) => void;
+  onChangeSfxVolume: (val: number) => void;
+  onChangeResolution: (preset: ResolutionPreset) => void;
+  onChangeSensitivity: (val: number) => void;
+  onExitToCharacterSelect: () => void;
+  onExitGame: () => void;
+}
+
+type InventoryFilterTab = 'all' | 'wings' | 'costume' | 'pet' | 'mount' | 'gear';
+type MallUiTab = MallTab | 'CustomGlb';
+
+
+function formatShortInvName(item: InventoryItem, lang: AppLanguage): string {
+  return translateItemName(item.name, lang)
+    .replace(/^Pet:\s*/i, '')
+    .replace(/^Piedra Invoca\s*/i, '')
+    .replace(/^Summon Stone:\s*/i, '')
+    .replace(/^Piatră Invocare:\s*/i, '')
+    .replace(/^Montura\s*/i, '')
+    .replace(/^Mount\s*/i, '')
+    .replace(/^Alas de\s*/i, '')
+    .replace(/^Alas\s*/i, '')
+    .replace(/^Aripi\s*/i, '')
+    .replace(/^Traje\s*/i, '')
+    .replace(/^Costum\s*/i, '')
+    .replace(/^Armadura\s*/i, '')
+    .replace(/^Armură\s*/i, '')
+    .replace(/^Poción de\s*/i, 'Poc. ')
+    .trim();
+}
+const SKILL_TABS: SkillCategory[] = ['Passive', 'Basic', 'Combat', 'Special'];
+const RESOLUTION_OPTIONS: { id: ResolutionPreset; hint: string }[] = [
+  { id: 'baja', hint: '60%' },
+  { id: 'media', hint: '80%' },
+  { id: 'alta', hint: '100%' },
+  { id: 'ultra', hint: '125%' },
+];
+
+const EQUIP_DOLL_SLOTS: { slot: number; labelKey: Parameters<ReturnType<typeof useI18n>['t']>[0]; matchKinds: InventoryItem['kind'][] }[] = [
+  { slot: 0, labelKey: 'inv.slot.casco', matchKinds: ['helmet'] },
+  { slot: 1, labelKey: 'inv.slot.armadura', matchKinds: ['armor'] },
+  { slot: 2, labelKey: 'inv.slot.pantalon', matchKinds: ['armor'] },
+  { slot: 3, labelKey: 'inv.slot.guantes', matchKinds: ['armor'] },
+  { slot: 4, labelKey: 'inv.slot.botas', matchKinds: ['armor'] },
+  { slot: 5, labelKey: 'inv.slot.arma', matchKinds: ['weapon'] },
+  { slot: 6, labelKey: 'inv.slot.escudo', matchKinds: ['shield'] },
+  { slot: 7, labelKey: 'inv.slot.capa', matchKinds: ['armor'] },
+  { slot: 8, labelKey: 'inv.slot.collar', matchKinds: ['utility'] },
+  { slot: 9, labelKey: 'inv.slot.anillo1', matchKinds: ['utility'] },
+  { slot: 10, labelKey: 'inv.slot.anillo2', matchKinds: ['utility'] },
+  { slot: 11, labelKey: 'inv.slot.brazal1', matchKinds: ['utility'] },
+  { slot: 12, labelKey: 'inv.slot.brazal2', matchKinds: ['utility'] },
+  { slot: 13, labelKey: 'inv.slot.montura', matchKinds: ['mount'] },
+  { slot: 14, labelKey: 'inv.slot.mascota', matchKinds: ['pet'] },
+  { slot: 15, labelKey: 'inv.slot.traje', matchKinds: ['costume'] },
+  { slot: 16, labelKey: 'inv.slot.alas', matchKinds: ['wings'] },
+];
+
+export const GameWindows: React.FC<GameWindowsProps> = ({
+  windowStates,
+  zOrder,
+  player,
+  appearance,
+  skills,
+  hotbarSlots = [],
+  mallItems,
+  serverMallProducts = [],
+  itemMailEntries = [],
+  warehouseItems = [],
+  inventory,
+  customGlbCostumes = [],
+  onUploadCustomGlb,
+  onSelectCustomGlb,
+  onUpdateCustomGlb,
+  onDeleteCustomGlb,
+  quests,
+  guild,
+  touchControlsEnabled,
+  soundMuted,
+  musicVolume,
+  ambientVolume,
+  sfxVolume,
+  resolutionPreset,
+  cameraSensitivity,
+  onFocus,
+  onMinimize,
+  onClose,
+  onOpenWindow,
+  onAllocateStat,
+  onUpgradeSkill,
+  onCastSkill,
+  onAssignSkillSlot,
+  onBuyMallItem,
+  onGiftMallItem,
+  onTakeItemMail,
+  onRefreshItemMail,
+  onDepositWarehouse,
+  onWithdrawWarehouse,
+  onUseInventoryItem,
+  onEnchantItem,
+  onRepairItem,
+  onLinkLapis,
+  onExtractLapis,
+  onSellItem,
+  onRecreateItem,
+  onCreateGuild,
+  onLeaveGuild,
+  onUpdateGuildNotice,
+  onToggleTouchControls,
+  onToggleMute,
+  onChangeMusicVolume,
+  onChangeAmbientVolume,
+  onChangeSfxVolume,
+  onChangeResolution,
+  onChangeSensitivity,
+  onExitToCharacterSelect,
+  onExitGame,
+}) => {
+  const { lang, setLang, t } = useI18n();
+  const L = (es: string, en: string, ro: string) =>
+    lang === 'en' ? en : lang === 'ro' ? ro : es;
+
+  const mallTabsLoc: { id: MallUiTab; label: string }[] = [
+    { id: 'Popular', label: translateMallTab('Popular', lang) },
+    { id: 'Essentials', label: lang === 'es' ? 'Esenciales' : translateMallTab('Essentials', lang) },
+    { id: 'Buffs', label: translateMallTab('Buffs', lang) },
+    { id: 'Packages', label: lang === 'es' ? 'Packs' : translateMallTab('Packages', lang) },
+    { id: 'Costumes', label: lang === 'es' ? 'Trajes' : translateMallTab('Costumes', lang) },
+    { id: 'CustomGlb', label: L('Mis .GLB (PC)', 'My .GLB (PC)', '.GLB-uri (PC)') },
+    { id: 'Pets', label: translateMallTab('Pets', lang) },
+    { id: 'Wings', label: lang === 'es' ? 'Alas' : translateMallTab('Wings', lang) },
+    { id: 'Mounts', label: lang === 'es' ? 'Monturas' : translateMallTab('Mounts', lang) },
+  ];
+
+  const invFilterTabsLoc: { id: InventoryFilterTab; label: string }[] = [
+    { id: 'all', label: t('inv.filter.all') },
+    { id: 'wings', label: t('inv.filter.wings') },
+    { id: 'costume', label: t('inv.filter.costumes') },
+    { id: 'pet', label: t('inv.filter.pets') },
+    { id: 'mount', label: t('inv.filter.mounts') },
+    { id: 'gear', label: t('inv.filter.gear') },
+  ];
+
+  const [mallTab, setMallTab] = useState<MallUiTab>('Popular');
+  const [mallSearch, setMallSearch] = useState('');
+  const [selectedMallId, setSelectedMallId] = useState<string>('mall_wings_angel');
+  const [selectedGlbId, setSelectedGlbId] = useState<string | null>(null);
+  const [glbEquipTab, setGlbEquipTab] = useState<'weapon' | 'shield' | 'wings' | 'face'>('weapon');
+  const [glbBusy, setGlbBusy] = useState(false);
+  const [glbError, setGlbError] = useState<string | null>(null);
+  const glbFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [giftModalOpen, setGiftModalOpen] = useState(false);
+  const [giftTargetInput, setGiftTargetInput] = useState('');
+  const [invFilter, setInvFilter] = useState<InventoryFilterTab>('all');
+  const [invBagNum, setInvBagNum] = useState<0 | 1 | 2 | 3 | 4 | 5>(0);
+  const [inspectedInvId, setInspectedInvId] = useState<string | null>(null);
+  const [previewYaw, setPreviewYaw] = useState(0);
+  const [previewReset, setPreviewReset] = useState(0);
+  const [skillTab, setSkillTab] = useState<SkillCategory>('Basic');
+  const [smithTab, setSmithTab] = useState<'repair' | 'link' | 'extract' | 'enchant' | 'sell' | 'recreate'>('repair');
+  const [selectedSmithGearId, setSelectedSmithGearId] = useState<string>('');
+  const [selectedSmithLapisId, setSelectedSmithLapisId] = useState<string>('');
+  const [selectedSmithHammerId, setSelectedSmithHammerId] = useState<string>('');
+  const [selectedSmithLapisiaId, setSelectedSmithLapisiaId] = useState<string>('');
+  const [warehouseSearch, setWarehouseSearch] = useState('');
+  const [guildNameInput, setGuildNameInput] = useState('');
+  const [guildNoticeDraft, setGuildNoticeDraft] = useState(guild.notice);
+
+  const selectedGlbEntry =
+    customGlbCostumes.find((c) => c.id === selectedGlbId) ??
+    customGlbCostumes.find((c) => c.id === appearance.customGlbCostume?.id) ??
+    customGlbCostumes[0] ??
+    null;
+
+  const triggerGlbFileUpload = () => {
+    setGlbError(null);
+    glbFileInputRef.current?.click();
+  };
+
+  const handleGlbFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onUploadCustomGlb) return;
+    setGlbBusy(true);
+    setGlbError(null);
+    try {
+      await onUploadCustomGlb(file);
+      setMallTab('CustomGlb');
+      setSelectedGlbId(null);
+    } catch (err) {
+      setGlbError(
+        err instanceof Error
+          ? err.message
+          : L('No se pudo cargar el archivo .GLB.', 'Could not load .GLB file.', 'Nu s-a putut încărca fișierul .GLB.')
+      );
+    } finally {
+      setGlbBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    setGuildNoticeDraft(guild.notice);
+  }, [guild.notice]);
+
+  const getZ = (id: WindowId) => 30 + Math.max(0, zOrder.indexOf(id));
+  const expPct = Math.min(100, (player.exp / player.maxExp) * 100);
+
+  const serverProductMap = new Map<string, ServerMallProductInfo>();
+  for (const sp of serverMallProducts) serverProductMap.set(sp.code.toUpperCase(), sp);
+
+  const mergedMallItems: MallItem[] = mallItems.map((m) => {
+    const code = (m.productCode || '').toUpperCase();
+    const srv = code ? serverProductMap.get(code) : undefined;
+    if (!srv) return m;
+    return {
+      ...m,
+      name: srv.name || m.name,
+      price: srv.price ?? m.price,
+      reqLevel: srv.reqLevel ?? m.reqLevel,
+      bundleItems: srv.bundleItems.length > 0 ? srv.bundleItems : m.bundleItems,
+      serverSynced: true,
+    };
+  });
+
+  const normQuery = mallSearch
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  const filteredMall = mergedMallItems.filter((i) => {
+    if (i.tab !== mallTab) return false;
+    if (!normQuery) return true;
+    const locName = translateItemName(i.name, lang);
+    const locDesc = translateItemDescription(i.description, lang);
+    const hay = `${i.name} ${locName} ${i.description} ${locDesc} ${i.productCode ?? ''}`
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    return hay.includes(normQuery);
+  });
+
+  const selectedMallItem =
+    filteredMall.find((i) => i.id === selectedMallId) || filteredMall[0] || mergedMallItems[0];
+
+  const isSelectedCosmetic = Boolean(
+    selectedMallItem &&
+      (selectedMallItem.itemKind === 'wings' ||
+        selectedMallItem.itemKind === 'costume' ||
+        selectedMallItem.itemKind === 'pet' ||
+        selectedMallItem.itemKind === 'mount')
+  );
+  const isSelectedCosmeticEquipped = Boolean(
+    selectedMallItem &&
+      ((selectedMallItem.wingsId && appearance.wingsId === selectedMallItem.wingsId) ||
+        (selectedMallItem.costumeId && appearance.costumeId === selectedMallItem.costumeId) ||
+        (selectedMallItem.petId && appearance.petId === selectedMallItem.petId) ||
+        (selectedMallItem.mountId && appearance.mounted && appearance.mountId === selectedMallItem.mountId))
+  );
+
+  const filteredInventory = inventory.filter((item) => {
+    if (invFilter === 'all') return true;
+    if (invFilter === 'wings' || invFilter === 'costume' || invFilter === 'pet' || invFilter === 'mount') {
+      return item.kind === invFilter;
+    }
+    return item.kind !== 'wings' && item.kind !== 'costume' && item.kind !== 'pet' && item.kind !== 'mount';
+  });
+
+  return (
+    <>
+      <input
+        ref={glbFileInputRef}
+        type="file"
+        accept=".glb,.gltf"
+        className="hidden"
+        onChange={handleGlbFilePicked}
+      />
+      {/* 1. STATUS [T] */}
+      {windowStates.status === 'open' && (
+        <WindowFrame
+          id="status"
+          title={t('win.status')}
+          zIndex={getZ('status')}
+          defaultPos={{ x: 26, y: 120 }}
+          widthClass="w-[265px]"
+          onFocus={onFocus}
+          onMinimize={onMinimize}
+          onClose={onClose}
+        >
+          <div className="space-y-2">
+            <div className="text-center text-sm font-semibold text-[#f3ecd8]">
+              {t('common.levelShort')}{player.level} {player.name}
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+              <div className="flex items-center justify-between shaiya-subbox px-2 py-0.5">
+                <span className="text-[#c5b593]">{t('status.classLabel')}</span>
+                <span className="text-white">{translateClassName(player.className, lang)}</span>
+              </div>
+              <div className="flex items-center justify-between shaiya-subbox px-2 py-0.5">
+                <span className="text-[#c5b593]">{t('status.modeLabel')}</span>
+                <span className="text-white font-semibold">{translateModeLabel(player.mode, lang)}</span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 text-[11px]">
+              <span className="text-[#d6c293] w-10">{L('Título', 'Title', 'Titlu')}</span>
+              <div className="flex-1 h-5 shaiya-subbox px-2 flex items-center text-[#9d9078]">
+                {player.title || '—'}
+              </div>
+            </div>
+
+            {/* EXP */}
+            <div className="flex items-center gap-1.5 text-[11px]">
+              <span className="text-[#d6c293] font-semibold">EXP</span>
+              <div className="flex-1 h-4 shaiya-subbox relative overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-[#3a55b5] to-[#6e8cf7]"
+                  style={{ width: `${expPct}%` }}
+                />
+                <span className="absolute inset-0 flex items-center justify-center text-[10px] font-shaiya-num text-white">
+                  {player.exp.toLocaleString()} / {player.maxExp.toLocaleString()}
+                </span>
+              </div>
+            </div>
+
+            {/* Primary Stats */}
+            <div className="border-t border-[#4b3d24] pt-2 grid grid-cols-2 gap-x-2 gap-y-1 text-[11px]">
+              {(
+                [
+                  [L('FUE', 'STR', 'FOR'), 'str'],
+                  [L('SAB', 'WIS', 'ÎNȚ'), 'wis'],
+                  [L('RES', 'REC', 'REZ'), 'rec'],
+                  [L('DES', 'DEX', 'AGI'), 'dex'],
+                  ['INT', 'int'],
+                  [L('SUE', 'LUC', 'NOR'), 'luc'],
+                ] as const
+              ).map(([label, key]) => (
+                <div key={key} className="flex items-center justify-between gap-1">
+                  <span className="text-[#d8b760] font-semibold w-7">{label}</span>
+                  <span className="flex-1 shaiya-subbox text-center py-0.5 font-shaiya-num text-white">
+                    {player[key]}
+                  </span>
+                  {player.usableStatPoints > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onAllocateStat(key)}
+                      className="w-5 h-5 shaiya-btn text-[11px] font-bold flex items-center justify-center rounded-sm"
+                      title={L(`Subir ${label}`, `Add ${label}`, `Crește ${label}`)}
+                    >
+                      +
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 text-[11px]">
+              <span className="text-[#d8b760]">{t('status.pointsAvail')}</span>
+              <span className="shaiya-subbox px-2.5 py-0.5 font-shaiya-num text-white">
+                {player.usableStatPoints} {t('common.pointsShort')}
+              </span>
+            </div>
+
+            {/* Combat & Vitality */}
+            <div className="border-t border-[#4b3d24] pt-2 grid grid-cols-2 gap-x-2 gap-y-1 text-[11px]">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[#d8b760] w-8">HP</span>
+                <span className="flex-1 bg-[#a82436] border border-[#5b3b24] text-center py-0.5 font-shaiya-num text-white">
+                  {player.maxHp}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[#d8b760] w-9">ATK</span>
+                <span className="flex-1 shaiya-subbox text-center py-0.5 font-shaiya-num text-white">
+                  {player.atkMin}-{player.atkMax}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[#d8b760] w-8">MP</span>
+                <span className="flex-1 bg-[#166d8e] border border-[#5b3b24] text-center py-0.5 font-shaiya-num text-white">
+                  {player.maxMp}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[#d8b760] w-9">{L('Mag.', 'Magic', 'Mag.')}</span>
+                <span className="flex-1 shaiya-subbox text-center py-0.5 font-shaiya-num text-white">
+                  {player.magicMin}-{player.magicMax}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[#d8b760] w-8">SP</span>
+                <span className="flex-1 bg-[#b28a21] border border-[#5b3b24] text-center py-0.5 font-shaiya-num text-white">
+                  {player.maxSp}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[#d8b760] w-9">DEF</span>
+                <span className="flex-1 shaiya-subbox text-center py-0.5 font-shaiya-num text-white">
+                  {player.def}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[#d8b760] w-8">{L('Elem.', 'Elem.', 'Elem.')}</span>
+                <span className="flex-1 shaiya-subbox text-center py-0.5 text-[10px] text-white truncate">
+                  {player.element}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[#d8b760] w-9">{L('Res.', 'Resist', 'Rez.')}</span>
+                <span className="flex-1 shaiya-subbox text-center py-0.5 font-shaiya-num text-white">
+                  {player.resist}
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-1 text-[10.5px] pt-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="shaiya-subbox flex-1 text-center py-0.5 text-white">
+                  {player.atkSpeedLabel}
+                </span>
+                <span className="text-[#d8b760] w-16">{L('Vel. Atq', 'ATK Speed', 'Vit. Atac')}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="shaiya-subbox flex-1 text-center py-0.5 text-white">
+                  {player.movSpeedLabel}
+                </span>
+                <span className="text-[#d8b760] w-16">{L('Vel. Mov', 'MOV Speed', 'Vit. Mișc.')}</span>
+              </div>
+            </div>
+
+            <div className="border-t border-[#4b3d24] pt-1.5 grid grid-cols-2 gap-1 text-[11px]">
+              <div className="flex justify-between shaiya-subbox px-1.5 py-0.5">
+                <span className="text-[#d8b760]">{t('status.kills')}</span>
+                <span className="font-shaiya-num">{player.kill}</span>
+              </div>
+              <div className="flex justify-between shaiya-subbox px-1.5 py-0.5">
+                <span className="text-[#d8b760]">{t('status.deaths')}</span>
+                <span className="font-shaiya-num">{player.death}</span>
+              </div>
+              <div className="flex justify-between shaiya-subbox px-1.5 py-0.5">
+                <span className="text-[#d8b760]">{L('Victorias', 'Victory', 'Victorii')}</span>
+                <span className="font-shaiya-num">{player.victory}</span>
+              </div>
+              <div className="flex justify-between shaiya-subbox px-1.5 py-0.5">
+                <span className="text-[#d8b760]">{L('Derrotas', 'Defeat', 'Înfrângeri')}</span>
+                <span className="font-shaiya-num">{player.defeat}</span>
+              </div>
+            </div>
+          </div>
+        </WindowFrame>
+      )}
+
+      {/* 2. ITEM MALL (SERVER PRODUCTLIST + BUNDLE PREVIEW + GIFT BOX) */}
+      {windowStates.mall === 'open' && (
+        <WindowFrame
+          id="mall"
+          title={t('win.mall')}
+          zIndex={getZ('mall')}
+          defaultPos={{ x: 250, y: 105 }}
+          widthClass="w-[min(780px,96vw)]"
+          onFocus={onFocus}
+          onMinimize={onMinimize}
+          onClose={onClose}
+        >
+          <div className="grid grid-cols-1 min-[640px]:grid-cols-[175px_1fr] gap-2.5">
+            {/* Left Character Preview Column */}
+            <div className="space-y-2">
+              <div className="space-y-0.5 text-[11px]">
+                <div className="flex justify-between">
+                  <span className="text-[#d8b760]">{L('Nombre', 'Name', 'Nume')}</span>
+                  <span className="text-white">{player.name} {t('common.levelShort')}{player.level}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#d8b760]">{t('status.classLabel')}</span>
+                  <span className="text-white">{translateClassName(player.className, lang)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#d8b760]">{t('mall.syncServer')}</span>
+                  <span className="text-white">{player.server}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#d8b760]">{t('status.modeLabel')}</span>
+                  <span className="text-white">{translateModeLabel(player.mode, lang)}</span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <span className="text-[#d8b760] text-[11px]">{L('Vista previa', 'Preview', 'Previzualizare')}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreviewYaw(0);
+                    setPreviewReset((n) => n + 1);
+                  }}
+                  className="shaiya-btn px-2 py-0.5 text-[10px] rounded-sm"
+                >
+                  {L('Reset', 'Reset', 'Reset')}
+                </button>
+              </div>
+
+              <div className="relative h-44 rounded shaiya-subbox bg-gradient-to-b from-[#2f281d] via-[#1c1711] to-[#120e0a] flex items-center justify-center overflow-hidden">
+                <CharacterPedestalPreview
+                  prefix={appearance.prefix}
+                  weaponUrl={appearance.weaponUrl}
+                  weaponClass={appearance.weaponClass}
+                  shieldUrl={appearance.shieldUrl}
+                  armorTier={appearance.armorTier ?? '20'}
+                  helmetEnabled={appearance.helmetEnabled ?? false}
+                  petId={mallTab === 'CustomGlb' ? appearance.petId : (selectedMallItem?.petId ?? appearance.petId)}
+                  wingsId={mallTab === 'CustomGlb' ? appearance.wingsId : (selectedMallItem?.wingsId ?? appearance.wingsId)}
+                  costumeId={
+                    mallTab === 'CustomGlb'
+                      ? undefined
+                      : (selectedMallItem?.costumeId ?? appearance.costumeId)
+                  }
+                  customGlbCostume={
+                    mallTab === 'CustomGlb'
+                      ? (selectedGlbEntry ?? appearance.customGlbCostume ?? null)
+                      : selectedMallItem?.costumeId
+                        ? null
+                        : (appearance.customGlbCostume ?? null)
+                  }
+                  mountId={mallTab === 'CustomGlb' ? appearance.mountId : (selectedMallItem?.mountId ?? appearance.mountId)}
+                  mounted={
+                    mallTab === 'CustomGlb'
+                      ? Boolean(appearance.mounted)
+                      : Boolean(selectedMallItem?.mountId) || Boolean(appearance.mounted)
+                  }
+                  autoRotate={false}
+                  yawOffset={previewYaw}
+                  resetSignal={previewReset}
+                  compact
+                />
+
+                <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 flex gap-2 z-10">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewYaw((s) => s - 0.55)}
+                    className="shaiya-btn w-6 h-5 text-[10px] rounded-sm"
+                    title={L('Girar izquierda', 'Turn left', 'Rotește stânga')}
+                  >
+                    ◀
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewYaw((s) => s + 0.55)}
+                    className="shaiya-btn w-6 h-5 text-[10px] rounded-sm"
+                    title={L('Girar derecha', 'Turn right', 'Rotește dreapta')}
+                  >
+                    ▶
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <div className="text-[#d8b760] text-[11px]">{t('mall.balance')}</div>
+                <div className="shaiya-subbox px-2 py-1 text-right font-shaiya-num text-[#ffd86b] text-[11.5px] font-bold">
+                  {player.apPoints.toLocaleString()} AP
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-1 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onRefreshItemMail?.();
+                    onOpenWindow('itemmail');
+                  }}
+                  className="shaiya-btn py-1.5 px-2 text-[10.5px] font-semibold rounded-sm flex items-center justify-between"
+                >
+                  <span>{t('im.title')}</span>
+                  <span className="font-shaiya-num px-1.5 rounded bg-black/50 text-[#fde68a]">
+                    {itemMailEntries.length}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {/* Right Multi-Column Server Catalog + Bundle Preview */}
+            <div className="flex flex-col justify-between gap-2 min-w-0">
+              <div className="flex flex-wrap gap-1 border-b border-[#5b4827] pb-1.5">
+                {mallTabsLoc.map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setMallTab(tab.id);
+                      setMallSearch('');
+                      if (tab.id !== 'CustomGlb') {
+                        const first = mergedMallItems.find((m) => m.tab === tab.id);
+                        if (first) setSelectedMallId(first.id);
+                      }
+                    }}
+                    className={`px-2 py-1 text-[11px] rounded-t-sm border ${
+                      mallTab === tab.id
+                        ? 'bg-[#2a3159] border-[#7888d4] text-white font-semibold'
+                        : 'bg-[#1c1711] border-[#4a3c23] text-[#c9b896] hover:text-white'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {mallTab === 'CustomGlb' ? (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 shaiya-subbox p-2 rounded-sm">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11px] font-semibold text-[#fde68a]">
+                        {t('mall.glbTitle')}
+                      </div>
+                      <div className="text-[10px] text-[#cbb88c]">
+                        {t('mall.glbSub')}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={glbBusy}
+                      onClick={triggerGlbFileUpload}
+                      className="shaiya-btn px-2.5 py-1 text-[11px] font-semibold rounded-sm text-[#fde68a] shrink-0 disabled:opacity-50"
+                    >
+                      {glbBusy
+                        ? L('Cargando...', 'Loading...', 'Se încarcă...')
+                        : `+ ${t('mall.glbUploadBtn')}`}
+                    </button>
+                  </div>
+
+                  {glbError && (
+                    <div className="px-2 py-1 rounded-sm bg-[#451a1a] border border-[#b91c1c] text-[10.5px] text-[#fecaca]">
+                      {glbError}
+                    </div>
+                  )}
+
+                  {customGlbCostumes.length === 0 ? (
+                    <div className="shaiya-subbox p-5 text-center space-y-2 rounded-sm">
+                      <div className="text-[11.5px] text-[#e5dcc5]">
+                        {t('mall.glbNoSaved')}
+                      </div>
+                      <div className="text-[10px] text-[#cbb88c]">
+                        {L(
+                          'Acepta trajes en T-Pose / A-Pose con texturas PBR o esqueletos Mixamo/Blender.',
+                          'Supports T-Pose / A-Pose meshes with PBR textures or Mixamo/Blender rigs.',
+                          'Acceptă modele T-Pose / A-Pose cu texturi PBR sau schelete Mixamo/Blender.'
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-[120px] overflow-y-auto shaiya-scroll pr-0.5">
+                        {customGlbCostumes.map((glb) => {
+                          const selected = selectedGlbEntry?.id === glb.id;
+                          const equipped = appearance.customGlbCostume?.id === glb.id;
+                          const kb = Math.max(1, Math.round(glb.sizeBytes / 1024));
+                          const sizeLabel = kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`;
+                          return (
+                            <div
+                              key={glb.id}
+                              onClick={() => setSelectedGlbId(glb.id)}
+                              className={`flex items-center justify-between gap-2 p-1.5 rounded-sm border cursor-pointer ${
+                                selected
+                                  ? 'bg-[#2a2216] border-[#d8b057]'
+                                  : 'bg-[#120f0c] border-[#4b3d25] hover:border-[#8e713c]'
+                              }`}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="text-[11px] text-[#f3e4be] font-medium truncate">
+                                  {glb.name}
+                                </div>
+                                <div className="text-[9.5px] text-[#cbb88c] font-shaiya-num flex items-center gap-1.5">
+                                  <span>{sizeLabel}</span>
+                                  {equipped && <span className="text-[#4ade80] font-bold">EQ</span>}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSelectedGlbId(glb.id);
+                                    onSelectCustomGlb?.(equipped ? null : glb.id);
+                                  }}
+                                  className="shaiya-btn px-2 py-0.5 text-[10px] rounded-sm font-semibold"
+                                >
+                                  {equipped ? t('common.remove') : t('common.equip')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onDeleteCustomGlb?.(glb.id);
+                                  }}
+                                  className="shaiya-btn px-1.5 py-0.5 text-[10px] rounded-sm text-[#fca5a5]"
+                                  title={t('common.delete')}
+                                >
+                                  ×
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {selectedGlbEntry && onUpdateCustomGlb && (
+                        <div className="shaiya-subbox p-2 rounded-sm space-y-1.5">
+                          <div className="flex items-center justify-between text-[10.5px]">
+                            <span className="font-semibold text-[#fde68a] truncate">
+                              {t('mall.glbFitTitle')} · {selectedGlbEntry.name}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateCustomGlb(selectedGlbEntry.id, {
+                                  scale: 1,
+                                  offsetY: 0,
+                                  rotYDeg: 0,
+                                  rigMode: 'auto',
+                                  hideBaseArmor: true,
+                                  hideHead: true,
+                                  weaponOffsetX: 0,
+                                  weaponOffsetY: 0,
+                                  weaponOffsetZ: 0,
+                                  weaponRotX: 0,
+                                  weaponRotY: 0,
+                                  weaponRotZ: 0,
+                                  weaponScale: 1,
+                                  swapWeaponHand: false,
+                                  shieldOffsetX: 0,
+                                  shieldOffsetY: 0,
+                                  shieldOffsetZ: 0,
+                                  shieldRotX: 0,
+                                  shieldRotY: 0,
+                                  shieldRotZ: 0,
+                                  shieldScale: 1,
+                                  swapShieldHand: false,
+                                  wingsOffsetX: 0,
+                                  wingsOffsetY: 0,
+                                  wingsOffsetZ: 0,
+                                  wingsRotX: 0,
+                                  wingsRotY: 0,
+                                  wingsRotZ: 0,
+                                  wingsScale: 1,
+                                  faceLightIntensity: 0,
+                                  faceLightY: 0,
+                                  faceLightZ: 0,
+                                  glbBrightness: 1,
+                                  glbContrast: 1,
+                                  glbSaturation: 1,
+                                  glbColorHex: '#ffffff',
+                                })
+                              }
+                              className="shaiya-btn px-2 py-0.5 text-[9.5px] rounded-sm"
+                            >
+                              {t('mall.glbLightReset')}
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1.5 text-[10px]">
+                            <label className="flex items-center gap-2">
+                              <span className="text-[#cbb88c] w-14 shrink-0">{t('mall.glbScale')}</span>
+                              <input
+                                type="range"
+                                min={0.4}
+                                max={2.0}
+                                step={0.02}
+                                value={selectedGlbEntry.scale}
+                                onChange={(e) =>
+                                  onUpdateCustomGlb(selectedGlbEntry.id, {
+                                    scale: Number(e.target.value),
+                                  })
+                                }
+                                className="flex-1 accent-[#d8b057]"
+                              />
+                              <span className="font-shaiya-num text-white w-9 text-right">
+                                {selectedGlbEntry.scale.toFixed(2)}x
+                              </span>
+                            </label>
+
+                            <label className="flex items-center gap-2">
+                              <span className="text-[#cbb88c] w-14 shrink-0">{L('Altura Y', 'Height Y', 'Înălțime Y')}</span>
+                              <input
+                                type="range"
+                                min={-0.5}
+                                max={0.5}
+                                step={0.02}
+                                value={selectedGlbEntry.offsetY}
+                                onChange={(e) =>
+                                  onUpdateCustomGlb(selectedGlbEntry.id, {
+                                    offsetY: Number(e.target.value),
+                                  })
+                                }
+                                className="flex-1 accent-[#d8b057]"
+                              />
+                              <span className="font-shaiya-num text-white w-9 text-right">
+                                {selectedGlbEntry.offsetY.toFixed(2)}
+                              </span>
+                            </label>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] pt-0.5">
+                            <div className="flex items-center gap-1">
+                              <span className="text-[#cbb88c]">{L('Giro:', 'Turn:', 'Rotire:')}</span>
+                              {[-90, 0, 90, 180].map((deg) => (
+                                <button
+                                  key={deg}
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateCustomGlb(selectedGlbEntry.id, { rotYDeg: deg })
+                                  }
+                                  className={`px-1.5 py-0.5 rounded-sm border font-shaiya-num ${
+                                    selectedGlbEntry.rotYDeg === deg
+                                      ? 'bg-[#2a3159] border-[#7888d4] text-white'
+                                      : 'bg-[#120f0c] border-[#4b3d25] text-[#cbb88c]'
+                                  }`}
+                                >
+                                  {deg}°
+                                </button>
+                              ))}
+                            </div>
+
+                            <div className="flex items-center gap-1">
+                              <span className="text-[#cbb88c]">Rig:</span>
+                              {(
+                                [
+                                  ['auto', L('Animado', 'Animated', 'Animat')],
+                                  ['rigid', L('Torso fijo', 'Rigid torso', 'Torso fix')],
+                                ] as const
+                              ).map(([mode, label]) => (
+                                <button
+                                  key={mode}
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateCustomGlb(selectedGlbEntry.id, { rigMode: mode })
+                                  }
+                                  className={`px-1.5 py-0.5 rounded-sm border ${
+                                    selectedGlbEntry.rigMode === mode
+                                      ? 'bg-[#3e2f16] border-[#d8ad4c] text-[#fde68a]'
+                                      : 'bg-[#120f0c] border-[#4b3d25] text-[#cbb88c]'
+                                  }`}
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-3 text-[10px] pt-0.5">
+                            <label className="flex items-center gap-1.5 cursor-pointer text-[#e5dcc5]">
+                              <input
+                                type="checkbox"
+                                checked={selectedGlbEntry.hideBaseArmor}
+                                onChange={(e) =>
+                                  onUpdateCustomGlb(selectedGlbEntry.id, {
+                                    hideBaseArmor: e.target.checked,
+                                  })
+                                }
+                                className="accent-[#d8b057]"
+                              />
+                              {L('Ocultar armadura base', 'Hide base armor', 'Ascunde armura de bază')}
+                            </label>
+                            <label className="flex items-center gap-1.5 cursor-pointer text-[#e5dcc5]">
+                              <input
+                                type="checkbox"
+                                checked={selectedGlbEntry.hideHead}
+                                onChange={(e) =>
+                                  onUpdateCustomGlb(selectedGlbEntry.id, {
+                                    hideHead: e.target.checked,
+                                  })
+                                }
+                                className="accent-[#d8b057]"
+                              />
+                              {L('Ocultar cabeza/pelo (cuerpo completo)', 'Hide head/hair (full body)', 'Ascunde capul/părul (corp întreg)')}
+                            </label>
+                          </div>
+
+                          {/* Ajuste en vivo de Arma, Escudo, Alas y Luz/Color de Cara */}
+                          <div className="pt-1.5 mt-1 border-t border-[#4b3d24] space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+                              <div className="flex flex-wrap items-center gap-1">
+                                {(
+                                  [
+                                    ['weapon', t('mall.glbTab.weapon')],
+                                    ['shield', t('mall.glbTab.shield')],
+                                    ['wings', t('mall.glbTab.wings')],
+                                    ['face', t('mall.glbTab.light')],
+                                  ] as const
+                                ).map(([tabId, label]) => (
+                                  <button
+                                    key={tabId}
+                                    type="button"
+                                    onClick={() => setGlbEquipTab(tabId)}
+                                    className={`px-2 py-0.5 rounded-sm border font-semibold ${
+                                      glbEquipTab === tabId
+                                        ? 'bg-[#2a3159] border-[#7888d4] text-white'
+                                        : 'bg-[#120f0c] border-[#4b3d25] text-[#cbb88c] hover:text-white'
+                                    }`}
+                                  >
+                                    {label}
+                                  </button>
+                                ))}
+                              </div>
+
+                              <div className="flex items-center gap-1.5">
+                                {glbEquipTab === 'weapon' && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onUpdateCustomGlb(selectedGlbEntry.id, {
+                                          swapWeaponHand: !selectedGlbEntry.swapWeaponHand,
+                                        })
+                                      }
+                                      className={`px-2 py-0.5 rounded-sm border text-[9.5px] font-semibold ${
+                                        selectedGlbEntry.swapWeaponHand
+                                          ? 'bg-[#2a3159] border-[#7888d4] text-white'
+                                          : 'bg-[#120f0c] border-[#4b3d25] text-[#cbb88c]'
+                                      }`}
+                                    >
+                                      {selectedGlbEntry.swapWeaponHand
+                                        ? L('Mano: Invertida', 'Hand: Swapped', 'Mână: Inversată')
+                                        : L('Mano: Auto', 'Hand: Auto', 'Mână: Auto')}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onUpdateCustomGlb(selectedGlbEntry.id, {
+                                          weaponOffsetX: 0,
+                                          weaponOffsetY: 0,
+                                          weaponOffsetZ: 0,
+                                          weaponRotX: 0,
+                                          weaponRotY: 0,
+                                          weaponRotZ: 0,
+                                          weaponScale: 1,
+                                          swapWeaponHand: false,
+                                        })
+                                      }
+                                      className="shaiya-btn px-1.5 py-0.5 text-[9.5px] rounded-sm"
+                                    >
+                                      {L('Reset Arma', 'Reset Weapon', 'Reset Armă')}
+                                    </button>
+                                  </>
+                                )}
+
+                                {glbEquipTab === 'shield' && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onUpdateCustomGlb(selectedGlbEntry.id, {
+                                          swapShieldHand: !(
+                                            selectedGlbEntry.swapShieldHand ??
+                                            selectedGlbEntry.swapWeaponHand ??
+                                            false
+                                          ),
+                                        })
+                                      }
+                                      className={`px-2 py-0.5 rounded-sm border text-[9.5px] font-semibold ${
+                                        (selectedGlbEntry.swapShieldHand ??
+                                        selectedGlbEntry.swapWeaponHand)
+                                          ? 'bg-[#2a3159] border-[#7888d4] text-white'
+                                          : 'bg-[#120f0c] border-[#4b3d25] text-[#cbb88c]'
+                                      }`}
+                                    >
+                                      {(selectedGlbEntry.swapShieldHand ??
+                                      selectedGlbEntry.swapWeaponHand)
+                                        ? L('Mano: Invertida', 'Hand: Swapped', 'Mână: Inversată')
+                                        : L('Mano: Auto', 'Hand: Auto', 'Mână: Auto')}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onUpdateCustomGlb(selectedGlbEntry.id, {
+                                          shieldOffsetX: 0,
+                                          shieldOffsetY: 0,
+                                          shieldOffsetZ: 0,
+                                          shieldRotX: 0,
+                                          shieldRotY: 0,
+                                          shieldRotZ: 0,
+                                          shieldScale: 1,
+                                          swapShieldHand: false,
+                                        })
+                                      }
+                                      className="shaiya-btn px-1.5 py-0.5 text-[9.5px] rounded-sm"
+                                    >
+                                      {L('Reset Escudo', 'Reset Shield', 'Reset Scut')}
+                                    </button>
+                                  </>
+                                )}
+
+                                {glbEquipTab === 'wings' && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onUpdateCustomGlb(selectedGlbEntry.id, {
+                                        wingsOffsetX: 0,
+                                        wingsOffsetY: 0,
+                                        wingsOffsetZ: 0,
+                                        wingsRotX: 0,
+                                        wingsRotY: 0,
+                                        wingsRotZ: 0,
+                                        wingsScale: 1,
+                                      })
+                                    }
+                                    className="shaiya-btn px-1.5 py-0.5 text-[9.5px] rounded-sm"
+                                  >
+                                    {L('Reset Alas', 'Reset Wings', 'Reset Aripi')}
+                                  </button>
+                                )}
+
+                                {glbEquipTab === 'face' && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onUpdateCustomGlb(selectedGlbEntry.id, {
+                                        faceLightIntensity: 0,
+                                        faceLightY: 0,
+                                        faceLightZ: 0,
+                                        glbBrightness: 1,
+                                        glbContrast: 1,
+                                        glbSaturation: 1,
+                                        glbColorHex: '#ffffff',
+                                      })
+                                    }
+                                    className="shaiya-btn px-1.5 py-0.5 text-[9.5px] rounded-sm"
+                                  >
+                                    {L('Reset Luz', 'Reset Light', 'Reset Lumină')}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {glbEquipTab === 'shield' && !appearance.shieldUrl && (
+                              <div className="text-[9.5px] text-[#cbb88c]/90">
+                                {L(
+                                  'Equipa un escudo o arma secundaria en tu personaje para previsualizar el ajuste.',
+                                  'Equip a shield or off-hand item to preview the adjustment.',
+                                  'Echipează un scut pentru a previzualiza ajustarea.'
+                                )}
+                              </div>
+                            )}
+                            {glbEquipTab === 'wings' && !appearance.wingsId && (
+                              <div className="text-[9.5px] text-[#cbb88c]/90">
+                                {L(
+                                  'Equipa unas alas desde tu Inventario o Item Mall para previsualizar el ajuste.',
+                                  'Equip wings from Inventory or Item Mall to preview the adjustment.',
+                                  'Echipează o pereche de aripi din Inventar sau Item Mall pentru previzualizare.'
+                                )}
+                              </div>
+                            )}
+
+                            {glbEquipTab === 'face' ? (
+                              <div className="space-y-2 text-[10px]">
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <span className="text-[#cbb88c] mr-0.5">Presets:</span>
+                                  {(
+                                    [
+                                      [
+                                        L('Natural', 'Natural', 'Natural'),
+                                        {
+                                          faceLightIntensity: 0,
+                                          glbBrightness: 1,
+                                          glbContrast: 1,
+                                          glbSaturation: 1,
+                                          glbColorHex: '#ffffff',
+                                        },
+                                      ],
+                                      [
+                                        L('Cara +Luz', 'Face +Light', 'Față +Lumină'),
+                                        {
+                                          faceLightIntensity: 1.2,
+                                          glbBrightness: 1.15,
+                                          glbContrast: 1.05,
+                                          glbSaturation: 1.05,
+                                          glbColorHex: '#fff5ea',
+                                        },
+                                      ],
+                                      [
+                                        L('Sol Cálido', 'Warm Sun', 'Soare Cald'),
+                                        {
+                                          faceLightIntensity: 1.35,
+                                          glbBrightness: 1.2,
+                                          glbContrast: 1.12,
+                                          glbSaturation: 1.15,
+                                          glbColorHex: '#ffe2bd',
+                                        },
+                                      ],
+                                      [
+                                        L('Contraste+', 'Contrast+', 'Contrast+'),
+                                        {
+                                          faceLightIntensity: 0.9,
+                                          glbBrightness: 1.1,
+                                          glbContrast: 1.35,
+                                          glbSaturation: 1.15,
+                                          glbColorHex: '#ffffff',
+                                        },
+                                      ],
+                                      [
+                                        L('Frío', 'Cool', 'Rece'),
+                                        {
+                                          faceLightIntensity: 1.1,
+                                          glbBrightness: 1.12,
+                                          glbContrast: 1.08,
+                                          glbSaturation: 0.95,
+                                          glbColorHex: '#d4e6ff',
+                                        },
+                                      ],
+                                    ] as const
+                                  ).map(([label, preset]) => (
+                                    <button
+                                      key={label}
+                                      type="button"
+                                      onClick={() => onUpdateCustomGlb(selectedGlbEntry.id, preset)}
+                                      className="px-1.5 py-0.5 rounded-sm border bg-[#16120d] border-[#59472b] text-[#e7d8b5] hover:border-[#d8b057] hover:text-white"
+                                    >
+                                      {label}
+                                    </button>
+                                  ))}
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1.5">
+                                  {(
+                                    [
+                                      ['faceLightIntensity', t('mall.glbFaceLight'), 0, 2.5, 0.1, 0, 2],
+                                      ['faceLightY', L('Altura Luz', 'Light Y', 'Lumină Y'), -0.5, 0.5, 0.05, 0, 2],
+                                      ['faceLightZ', L('Frente Luz', 'Light Z', 'Lumină Z'), -0.8, 0.8, 0.05, 0, 2],
+                                      ['glbBrightness', t('mall.glbBrightness'), 0.3, 2.5, 0.05, 1, 2],
+                                      ['glbContrast', t('mall.glbContrast'), 0.4, 2.2, 0.05, 1, 2],
+                                      ['glbSaturation', t('mall.glbSaturation'), 0, 2.0, 0.05, 1, 2],
+                                    ] as const
+                                  ).map(([field, label, min, max, step, defVal, dec]) => {
+                                    const val = (selectedGlbEntry[field] as number | undefined) ?? defVal;
+                                    const clampStep = (next: number) =>
+                                      Math.round(Math.max(min, Math.min(max, next)) * 100) / 100;
+                                    return (
+                                      <div key={field} className="flex items-center gap-1">
+                                        <span className="text-[#cbb88c] w-16 shrink-0">{label}</span>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            onUpdateCustomGlb(selectedGlbEntry.id, {
+                                              [field]: clampStep(val - step),
+                                            })
+                                          }
+                                          className="w-5 h-5 flex items-center justify-center rounded-sm border border-[#59472b] bg-[#16120d] text-[#fde68a] hover:border-[#d8b057] font-bold leading-none shrink-0"
+                                          aria-label={`- ${label}`}
+                                        >
+                                          -
+                                        </button>
+                                        <input
+                                          type="range"
+                                          min={min}
+                                          max={max}
+                                          step={step}
+                                          value={val}
+                                          onChange={(e) =>
+                                            onUpdateCustomGlb(selectedGlbEntry.id, {
+                                              [field]: Number(e.target.value),
+                                            })
+                                          }
+                                          className="flex-1 min-w-0 accent-[#f59e0b]"
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            onUpdateCustomGlb(selectedGlbEntry.id, {
+                                              [field]: clampStep(val + step),
+                                            })
+                                          }
+                                          className="w-5 h-5 flex items-center justify-center rounded-sm border border-[#59472b] bg-[#16120d] text-[#fde68a] hover:border-[#d8b057] font-bold leading-none shrink-0"
+                                          aria-label={`+ ${label}`}
+                                        >
+                                          +
+                                        </button>
+                                        <span className="font-shaiya-num text-white w-9 text-right shrink-0">
+                                          {val.toFixed(dec)}
+                                        </span>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                  <span className="text-[#cbb88c] mr-0.5">{t('mall.glbTintColor')}</span>
+                                  {(
+                                    [
+                                      ['#ffffff', L('Normal', 'White', 'Alb')],
+                                      ['#ffe5cc', L('Piel', 'Warm', 'Cald')],
+                                      ['#ffd79a', t('mall.glbColor.gold')],
+                                      ['#ffd2df', t('mall.glbColor.rose')],
+                                      ['#d4e6ff', t('mall.glbColor.cool')],
+                                      ['#b8c2d6', L('Sombra', 'Shadow', 'Umbră')],
+                                    ] as const
+                                  ).map(([hex, label]) => {
+                                    const active =
+                                      (selectedGlbEntry.glbColorHex ?? '#ffffff').toLowerCase() === hex;
+                                    return (
+                                      <button
+                                        key={hex}
+                                        type="button"
+                                        onClick={() =>
+                                          onUpdateCustomGlb(selectedGlbEntry.id, { glbColorHex: hex })
+                                        }
+                                        className={`flex items-center gap-1 px-1.5 py-0.5 rounded-sm border text-[9.5px] ${
+                                          active
+                                            ? 'bg-[#2a3159] border-[#7888d4] text-white font-semibold'
+                                            : 'bg-[#120f0c] border-[#4b3d25] text-[#cbb88c] hover:text-white'
+                                        }`}
+                                      >
+                                        <span
+                                          className="w-2.5 h-2.5 rounded-sm border border-black/60 inline-block shrink-0"
+                                          style={{ backgroundColor: hex }}
+                                        />
+                                        {label}
+                                      </button>
+                                    );
+                                  })}
+                                  <label className="flex items-center gap-1 px-1.5 py-0.5 rounded-sm border border-[#4b3d25] bg-[#120f0c] text-[#cbb88c] hover:text-white cursor-pointer text-[9.5px]">
+                                    <span>{L('Otro', 'Custom', 'Altul')}</span>
+                                    <input
+                                      type="color"
+                                      value={selectedGlbEntry.glbColorHex ?? '#ffffff'}
+                                      onChange={(e) =>
+                                        onUpdateCustomGlb(selectedGlbEntry.id, {
+                                          glbColorHex: e.target.value,
+                                        })
+                                      }
+                                      className="w-4 h-4 bg-transparent border-0 p-0 cursor-pointer"
+                                    />
+                                  </label>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1 text-[10px]">
+                                {(glbEquipTab === 'weapon'
+                                  ? ([
+                                      ['weaponOffsetX', L('Arma X', 'Weapon X', 'Armă X'), -0.45, 0.45, 0.01, 2],
+                                      ['weaponOffsetY', L('Arma Y', 'Weapon Y', 'Armă Y'), -0.45, 0.45, 0.01, 2],
+                                      ['weaponOffsetZ', L('Arma Z', 'Weapon Z', 'Armă Z'), -0.45, 0.45, 0.01, 2],
+                                      ['weaponScale', L('Escala Arma', 'Wpn Scale', 'Scară Armă'), 0.4, 2.2, 0.05, 2],
+                                      ['weaponRotX', 'Rot X', -180, 180, 5, 0],
+                                      ['weaponRotY', 'Rot Y', -180, 180, 5, 0],
+                                      ['weaponRotZ', 'Rot Z', -180, 180, 5, 0],
+                                    ] as const)
+                                  : glbEquipTab === 'shield'
+                                    ? ([
+                                        ['shieldOffsetX', L('Escudo X', 'Shield X', 'Scut X'), -0.6, 0.6, 0.01, 2],
+                                        ['shieldOffsetY', L('Escudo Y', 'Shield Y', 'Scut Y'), -0.6, 0.6, 0.01, 2],
+                                        ['shieldOffsetZ', L('Escudo Z', 'Shield Z', 'Scut Z'), -0.6, 0.6, 0.01, 2],
+                                        ['shieldScale', L('Escala Esc.', 'Shd Scale', 'Scară Scut'), 0.3, 2.5, 0.05, 2],
+                                        ['shieldRotX', 'Rot X', -180, 180, 5, 0],
+                                        ['shieldRotY', 'Rot Y', -180, 180, 5, 0],
+                                        ['shieldRotZ', 'Rot Z', -180, 180, 5, 0],
+                                      ] as const)
+                                    : ([
+                                        ['wingsOffsetX', L('Alas X', 'Wings X', 'Aripi X'), -1.2, 1.2, 0.01, 2],
+                                        ['wingsOffsetY', L('Alas Y', 'Wings Y', 'Aripi Y'), -1.2, 1.2, 0.01, 2],
+                                        ['wingsOffsetZ', L('Alas Z', 'Wings Z', 'Aripi Z'), -1.2, 1.2, 0.01, 2],
+                                        ['wingsScale', L('Escala Alas', 'Wings Scale', 'Scară Aripi'), 0.3, 2.5, 0.05, 2],
+                                        ['wingsRotX', 'Rot X', -180, 180, 5, 0],
+                                        ['wingsRotY', 'Rot Y', -180, 180, 5, 0],
+                                        ['wingsRotZ', 'Rot Z', -180, 180, 5, 0],
+                                      ] as const)
+                                ).map(([field, label, min, max, step, dec]) => {
+                                  const isScaleField =
+                                    field === 'weaponScale' ||
+                                    field === 'shieldScale' ||
+                                    field === 'wingsScale';
+                                  const val =
+                                    (selectedGlbEntry[field] as number | undefined) ??
+                                    (isScaleField ? 1 : 0);
+                                  return (
+                                    <label key={field} className="flex items-center gap-1.5">
+                                      <span className="text-[#cbb88c] w-16 shrink-0">{label}</span>
+                                      <input
+                                        type="range"
+                                        min={min}
+                                        max={max}
+                                        step={step}
+                                        value={val}
+                                        onChange={(e) =>
+                                          onUpdateCustomGlb(selectedGlbEntry.id, {
+                                            [field]: Number(e.target.value),
+                                          })
+                                        }
+                                        className="flex-1 accent-[#60a5fa]"
+                                      />
+                                      <span className="font-shaiya-num text-white w-10 text-right">
+                                        {dec === 0 ? `${Math.round(val)}°` : val.toFixed(dec)}
+                                      </span>
+                                    </label>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  <div className="flex items-center justify-end gap-1.5 pt-1 border-t border-[#4b3d24]">
+                    {selectedGlbEntry && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSelectCustomGlb?.(
+                            appearance.customGlbCostume?.id === selectedGlbEntry.id
+                              ? null
+                              : selectedGlbEntry.id
+                          )
+                        }
+                        className="shaiya-btn px-3 py-1 text-[11px] rounded-sm font-semibold"
+                      >
+                        {appearance.customGlbCostume?.id === selectedGlbEntry.id
+                          ? L('Quitar del personaje', 'Unequip', 'Scoate costumul')
+                          : L('Equipar en mundo', 'Equip in world', 'Echipează în lume')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onClose('mall')}
+                      className="shaiya-btn px-3 py-1 text-[11px] rounded-sm"
+                    >
+                      {t('common.close')}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={mallSearch}
+                  onChange={(e) => setMallSearch(e.target.value)}
+                  placeholder={t('mall.searchPlaceholder')}
+                  className="flex-1 shaiya-subbox px-2 py-1 text-[11px] text-white placeholder-[#8e7d60] focus:outline-none focus:border-[#d8b057]"
+                />
+                <span className="text-[10px] font-shaiya-num text-[#cbb88c] shrink-0">
+                  {filteredMall.length} {L('prod.', 'items', 'prod.')}
+                </span>
+              </div>
+
+              {/* 2–3 Column Product Grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-[210px] overflow-y-auto shaiya-scroll pr-0.5">
+                {filteredMall.length === 0 && (
+                  <div className="col-span-full py-6 text-center text-[11px] text-[#cbb88b]">
+                    {L('Sin coincidencias en esta pestaña.', 'No matching items in this tab.', 'Nicio potrivire în această filă.')}
+                  </div>
+                )}
+                {filteredMall.map((item) => {
+                  const selected = selectedMallItem?.id === item.id;
+                  const reqLvl = item.reqLevel ?? 1;
+                  const itemEquipped =
+                    (item.wingsId && appearance.wingsId === item.wingsId) ||
+                    (item.costumeId && appearance.costumeId === item.costumeId) ||
+                    (item.petId && appearance.petId === item.petId) ||
+                    (item.mountId && appearance.mounted && appearance.mountId === item.mountId);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setSelectedMallId(item.id)}
+                      className={`flex items-center gap-2 p-1.5 rounded-sm border text-left transition-colors ${
+                        selected
+                          ? 'bg-[#2a2216] border-[#d8b057]'
+                          : 'bg-[#120f0c] border-[#4b3d25] hover:border-[#8e713c]'
+                      }`}
+                    >
+                      <div
+                        className="w-9 h-9 shrink-0 rounded-sm border border-[#725a30] flex items-center justify-center overflow-hidden p-0.5"
+                        style={{ backgroundColor: '#1b1610' }}
+                      >
+                        <ItemSpriteIcon
+                          sheet={item.spriteSheet}
+                          cell={item.spriteCell}
+                          accent={item.accent}
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[11px] text-[#e2b95b] font-medium truncate">
+                          {translateItemName(item.name, lang)}
+                        </div>
+                        <div className="flex items-center justify-between text-[10px] gap-1">
+                          <span className="text-white font-shaiya-num truncate">
+                            {item.price === 0 ? '0 AP' : `${item.price.toLocaleString()} AP`}
+                          </span>
+                          {itemEquipped ? (
+                            <span className="text-[9.5px] font-bold text-[#4ade80] shrink-0">EQ</span>
+                          ) : reqLvl > 1 ? (
+                            <span className="text-[#ef4444] font-semibold shrink-0">( {t('common.levelShort')} {reqLvl} )</span>
+                          ) : (
+                            item.bundleItems && item.bundleItems.length > 1 && (
+                              <span className="text-[#93c5fd] font-shaiya-num shrink-0">
+                                {item.bundleItems.length} {L('obj.', 'items', 'ob.')}
+                              </span>
+                            )
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Bundle Preview Panel (up to 24 bundled items in 4 columns) */}
+              {selectedMallItem && (
+                <div className="shaiya-subbox p-2 rounded-sm space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-bold text-[#fde68a] truncate">
+                      {translateItemName(selectedMallItem.name, lang)}
+                      {selectedMallItem.productCode ? ` · ${selectedMallItem.productCode}` : ''}
+                    </span>
+                    <span className="text-[10px] text-[#cbb88c] shrink-0">
+                      {selectedMallItem.bundleItems && selectedMallItem.bundleItems.length > 0
+                        ? L(
+                            `Incluye (${selectedMallItem.bundleItems.length} objetos)`,
+                            `Includes (${selectedMallItem.bundleItems.length} items)`,
+                            `Include (${selectedMallItem.bundleItems.length} obiecte)`
+                          )
+                        : L('Artículo individual', 'Single item', 'Articol individual')}
+                    </span>
+                  </div>
+                  {selectedMallItem.bundleItems && selectedMallItem.bundleItems.length > 0 ? (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 max-h-[82px] overflow-y-auto shaiya-scroll pr-0.5">
+                      {selectedMallItem.bundleItems.slice(0, 24).map((bi, bIdx) => (
+                        <div
+                          key={`${bi.itemId}-${bIdx}`}
+                          className="flex items-center gap-1.5 px-1.5 py-0.5 rounded-sm bg-black/50 border border-[#4a3c23] text-[9.5px]"
+                          title={`${translateItemName(bi.name, lang)} x${bi.qty}`}
+                        >
+                          <div className="w-5 h-5 shrink-0 flex items-center justify-center overflow-hidden">
+                            <ItemSpriteIcon sheet={bi.spriteSheet} cell={bi.spriteCell} accent="#d8b760" />
+                          </div>
+                          <span className="truncate text-[#e5dcc5] flex-1">{translateItemName(bi.name, lang)}</span>
+                          {bi.qty > 1 && (
+                            <span className="font-shaiya-num text-[#ffd86b] shrink-0">x{bi.qty}</span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[10.5px] text-[#cbb88c] leading-snug">
+                      {translateItemDescription(selectedMallItem.description, lang)}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Action Footer + Gift Modal */}
+              {giftModalOpen && selectedMallItem && (
+                <div className="shaiya-subbox p-2 rounded-sm border border-[#d8b057] flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={giftTargetInput}
+                    onChange={(e) => setGiftTargetInput(e.target.value)}
+                    placeholder={t('mall.giftToPlaceholder')}
+                    className="flex-1 min-w-0 px-2 py-1 rounded-sm bg-[#120e09] border border-[#6e562b] text-[11px] text-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={!giftTargetInput.trim() || player.apPoints < selectedMallItem.price}
+                    onClick={() => {
+                      onGiftMallItem?.(selectedMallItem, giftTargetInput.trim());
+                      setGiftTargetInput('');
+                      setGiftModalOpen(false);
+                    }}
+                    className="shaiya-btn px-2.5 py-1 text-[10.5px] rounded-sm font-semibold disabled:opacity-40"
+                  >
+                    {t('common.send')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGiftModalOpen(false)}
+                    className="shaiya-btn px-2 py-1 text-[10.5px] rounded-sm"
+                  >
+                    {t('common.cancel')}
+                  </button>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1 border-t border-[#4b3d24]">
+                {isSelectedCosmetic && selectedMallItem && (
+                  <button
+                    type="button"
+                    onClick={() => onBuyMallItem(selectedMallItem, true)}
+                    className="shaiya-btn px-3 py-1 text-[11px] rounded-sm font-semibold"
+                  >
+                    {isSelectedCosmeticEquipped
+                      ? t('common.remove')
+                      : L('Equipar ahora', 'Equip now', 'Echipează acum')}
+                  </button>
+                )}
+                {selectedMallItem?.productCode && onGiftMallItem && (
+                  <button
+                    type="button"
+                    disabled={player.apPoints < selectedMallItem.price}
+                    onClick={() => setGiftModalOpen((v) => !v)}
+                    className="shaiya-btn px-3 py-1 text-[11px] rounded-sm disabled:opacity-40"
+                  >
+                    {t('mall.giftBtn')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={!selectedMallItem || player.apPoints < selectedMallItem.price}
+                  onClick={() => selectedMallItem && onBuyMallItem(selectedMallItem, false)}
+                  className="shaiya-btn px-3 py-1 text-[11px] rounded-sm font-semibold disabled:opacity-40"
+                >
+                  {isSelectedCosmetic
+                    ? L('Comprar / Bolsa', 'Buy / Bag', 'Cumpără / Sac')
+                    : t('common.buy')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onClose('mall')}
+                  className="shaiya-btn px-3 py-1 text-[11px] rounded-sm"
+                >
+                  {t('common.close')}
+                </button>
+              </div>
+                </>
+              )}
+            </div>
+          </div>
+        </WindowFrame>
+      )}
+
+      {/* 3. SKILL [K] */}
+      {windowStates.skill === 'open' && (
+        <WindowFrame
+          id="skill"
+          title={`${t('dock.skill')} · ${translateClassName(player.className, lang)} [K]`}
+          zIndex={getZ('skill')}
+          defaultPos={{ x: Math.max(40, window.innerWidth - 335), y: 175 }}
+          widthClass="w-[310px]"
+          onFocus={onFocus}
+          onMinimize={onMinimize}
+          onClose={onClose}
+        >
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-[#c5b38c] truncate">
+                {t('status.classLabel')}:{' '}
+                <strong className="text-[#f3cf72]">{translateClassName(player.className, lang)}</strong>
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[#d8b760]">{t('skill.pointsLabel')}</span>
+                <span className="shaiya-subbox px-2.5 py-0.5 font-shaiya-num text-[#fde68a] font-bold">
+                  {player.usableSkillPoints} {t('common.pointsShort')}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-[28px_1fr] gap-1.5">
+              {/* Vertical Category Tabs (Passive / Basic / Combat / Special) */}
+              <div className="flex flex-col gap-1">
+                {SKILL_TABS.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setSkillTab(cat)}
+                    className={`py-2 px-0.5 rounded-sm border text-[10px] leading-none flex items-center justify-center [writing-mode:vertical-rl] rotate-180 ${
+                      skillTab === cat
+                        ? 'bg-[#463620] border-[#d3aa52] text-[#fff2cc] font-semibold'
+                        : 'bg-[#17130f] border-[#4b3c23] text-[#ab9b7b]'
+                    }`}
+                  >
+                    {t(`skill.tab.${cat}`)}
+                  </button>
+                ))}
+              </div>
+
+              {/* Skill List */}
+              <div className="space-y-1.5 max-h-[280px] overflow-y-auto shaiya-scroll pr-0.5">
+                {skills
+                  .filter((s) => s.category === skillTab)
+                  .map((sk) => {
+                    const skLoc = translateSkill(sk, lang);
+                    const canUpgrade = player.usableSkillPoints >= sk.pointCost;
+                    const reachLabel =
+                      sk.combatMode === 'melee'
+                        ? L(`Cuerpo (${sk.rangeMeters}m)`, `Melee (${sk.rangeMeters}m)`, `Apropiere (${sk.rangeMeters}m)`)
+                        : sk.rangeMeters > 0
+                          ? `${sk.rangeMeters}m`
+                          : sk.combatMode === 'heal'
+                            ? L('Curación', 'Heal', 'Vindecare')
+                            : L('Pasiva/Aura', 'Passive/Aura', 'Pasivă/Aură');
+                    const powerLabel =
+                      sk.damageBase > 0
+                        ? L(`Daño ${sk.damageBase}`, `Dmg ${sk.damageBase}`, `Daune ${sk.damageBase}`)
+                        : sk.healAmount
+                          ? `+${sk.healAmount} HP`
+                          : sk.buffAtk
+                            ? `+${sk.buffAtk} ATK`
+                            : sk.buffDef
+                              ? `+${sk.buffDef} DEF`
+                              : null;
+
+                    return (
+                      <div
+                        key={sk.id}
+                        className="flex items-center gap-2 p-1.5 shaiya-subbox rounded-sm"
+                        title={skLoc.description}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onCastSkill(sk.id)}
+                          className="relative w-10 h-10 shrink-0 rounded-sm bg-[#16120d] border border-[#7c6335] flex items-center justify-center hover:border-[#f0c766] overflow-hidden"
+                          title={L('Usar habilidad', 'Use skill', 'Folosește abilitatea')}
+                        >
+                          <SkillArtIcon kind={sk.iconKind} accent={sk.accent} iconId={sk.skillIconId} />
+                          <span className="absolute bottom-0 right-0.5 text-[9px] font-shaiya-num font-bold text-[#fde68a] bg-black/80 px-0.5 rounded-tl">
+                            {sk.level}
+                          </span>
+                        </button>
+
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[11.5px] font-medium text-[#f5ecd8] truncate">
+                            {skLoc.name} <span className="text-[#f3cf72] text-[10px]">Lv{sk.level}</span>
+                          </div>
+                          <div className="text-[10px] text-[#e05a5a] truncate">
+                            {t('common.levelShort')}{sk.reqLevel} · <span className="text-[#c5b38c]">{reachLabel}</span>
+                            {powerLabel ? <span className="text-[#86efac]"> · {powerLabel}</span> : null}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[9.5px] font-shaiya-num mt-0.5">
+                            {sk.mpCost > 0 && <span className="text-[#7dd3fc]">MP {sk.mpCost}</span>}
+                            {sk.spCost > 0 && <span className="text-[#fde047]">SP {sk.spCost}</span>}
+                            {sk.mpCost === 0 && sk.spCost === 0 && (
+                              <span className="text-[#94a3b8]">{L('Sin costo MP/SP', 'No MP/SP cost', 'Fără cost MP/SP')}</span>
+                            )}
+                            <span className="text-[#d8b760]">
+                              · {t('skill.upgradeBtn')}: {sk.pointCost} {t('common.pointsShort')}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={!canUpgrade}
+                            onClick={() => onUpgradeSkill(sk.id)}
+                            className={`w-6 h-6 shaiya-btn text-[10px] flex items-center justify-center rounded-sm shrink-0 ${
+                              !canUpgrade ? 'opacity-40 cursor-not-allowed' : ''
+                            }`}
+                            title={
+                              canUpgrade
+                                ? L(`Subir nivel (${sk.pointCost} pt)`, `Upgrade (${sk.pointCost} pt)`, `Crește nivelul (${sk.pointCost} pct)`)
+                                : L(`Requiere ${sk.pointCost} pt`, `Requires ${sk.pointCost} pt`, `Necesită ${sk.pointCost} pct`)
+                            }
+                          >
+                            ▲
+                          </button>
+                          {onAssignSkillSlot && (
+                            <select
+                              aria-label={t('skill.assignBtn')}
+                              value={(() => {
+                                const curIdx = hotbarSlots.indexOf(sk.id);
+                                return curIdx >= 0 ? String(curIdx) : '';
+                              })()}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (val !== '') {
+                                  onAssignSkillSlot(sk.id, Number(val));
+                                }
+                              }}
+                              title={L('Asignar habilidad a casilla (1-20)', 'Assign skill to slot (1-20)', 'Atribuie abilitatea unui slot (1-20)')}
+                              className="w-11 bg-[#14100b] border border-[#5a4726] rounded-sm text-[9px] font-shaiya-num text-[#f3cf72] px-0.5 py-0.5"
+                            >
+                              <option value="">+{t('skill.assignBtn')}</option>
+                              {Array.from({ length: 20 }, (_, sIdx) => (
+                                <option key={sIdx} value={String(sIdx)}>
+                                  #{sIdx + 1}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+          </div>
+        </WindowFrame>
+      )}
+
+      {/* 4. INVENTORY [I] — 17-SLOT EQUIPDOLL + BAGS 1-5 */}
+      {windowStates.inventory === 'open' && (
+        <WindowFrame
+          id="inventory"
+          title={t('win.inventory')}
+          zIndex={getZ('inventory')}
+          defaultPos={{ x: 65, y: 120 }}
+          widthClass="w-[min(365px,96vw)]"
+          onFocus={onFocus}
+          onMinimize={onMinimize}
+          onClose={onClose}
+        >
+          <div className="space-y-2">
+            <div className="flex items-center justify-between shaiya-subbox px-2.5 py-1 text-[11px]">
+              <span className="text-[#d8b760]">{L('Oro disponible', 'Available Gold', 'Aur disponibil')}</span>
+              <span className="font-shaiya-num text-[#ffd86b]">
+                {player.gold.toLocaleString()} {t('common.gold')}
+              </span>
+            </div>
+
+            {/* 17-Slot EquipDoll Paperdoll */}
+            <div className="shaiya-subbox p-1.5 rounded-sm space-y-1">
+              <div className="flex items-center justify-between text-[10px] text-[#d8b760] font-semibold">
+                <span>{t('inv.paperdollTitle')} (17)</span>
+                <span className="text-[#86efac]">
+                  {inventory.filter((i) => i.equipped).length} {t('inv.activeInWorld')}
+                </span>
+              </div>
+              <div className="grid grid-cols-6 gap-1">
+                {EQUIP_DOLL_SLOTS.map((es) => {
+                  const slotLabel = t(es.labelKey);
+                  const eqItem = inventory.find(
+                    (i) =>
+                      i.equipped &&
+                      ((typeof i.bag === 'number' && i.bag === 0 && i.bagSlot === es.slot) ||
+                        (i.bag === undefined && es.matchKinds.includes(i.kind) &&
+                          (es.slot !== 1 && es.slot !== 2 && es.slot !== 3 && es.slot !== 4 ? true : es.slot === 1)))
+                  );
+                  return (
+                    <button
+                      key={`eqdoll-${es.slot}`}
+                      type="button"
+                      onClick={() => eqItem && onUseInventoryItem(eqItem.id)}
+                      title={
+                        eqItem
+                          ? `${slotLabel}: ${translateItemName(eqItem.name, lang)}`
+                          : `${slotLabel} (${L('Vacío', 'Empty', 'Gol')})`
+                      }
+                      className={`h-9 rounded-sm border flex flex-col items-center justify-center px-0.5 text-[7.5px] ${
+                        eqItem
+                          ? 'bg-[#2a2112] border-[#ebc262] text-[#fde68a]'
+                          : 'bg-[#120f0c] border-[#3d301c] text-[#6d5f44]'
+                      }`}
+                    >
+                      {eqItem ? (
+                        <div className="w-5 h-5 flex items-center justify-center overflow-hidden">
+                          <ItemSpriteIcon sheet={eqItem.spriteSheet} cell={eqItem.spriteCell} accent={eqItem.accent} />
+                        </div>
+                      ) : (
+                        <span className="truncate w-full text-center">{slotLabel}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Bags 1..5 Selector + Category Filter */}
+            <div className="flex flex-wrap items-center gap-1">
+              {([0, 1, 2, 3, 4, 5] as const).map((b) => (
+                <button
+                  key={`bag-${b}`}
+                  type="button"
+                  onClick={() => setInvBagNum(b)}
+                  className={`px-1.5 py-0.5 text-[9.5px] rounded-sm border font-shaiya-num ${
+                    invBagNum === b
+                      ? 'bg-[#3e2f16] border-[#d8ad4c] text-[#fff2cc] font-semibold'
+                      : 'bg-[#16120d] border-[#433621] text-[#b4a482]'
+                  }`}
+                >
+                  {b === 0 ? t('inv.filter.all') : `B${b}`}
+                </button>
+              ))}
+              {invFilterTabsLoc.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setInvFilter(tab.id)}
+                  className={`px-1.5 py-0.5 text-[9.5px] rounded-sm border ${
+                    invFilter === tab.id
+                      ? 'bg-[#2a3159] border-[#7888d4] text-white font-semibold'
+                      : 'bg-[#16120d] border-[#433621] text-[#b4a482] hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {(invFilter === 'costume' || customGlbCostumes.length > 0) && (
+              <div className="shaiya-subbox p-1.5 rounded-sm space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-semibold text-[#fde68a]">
+                    {L('Trajes .GLB (PC)', '.GLB Costumes (PC)', 'Costume .GLB (PC)')} · {customGlbCostumes.length}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={triggerGlbFileUpload}
+                      className="shaiya-btn px-1.5 py-0.5 text-[9.5px] rounded-sm text-[#fde68a]"
+                    >
+                      + {t('mall.glbUploadBtn')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMallTab('CustomGlb');
+                        onOpenWindow('mall');
+                      }}
+                      className="shaiya-btn px-1.5 py-0.5 text-[9.5px] rounded-sm"
+                    >
+                      {L('Ajustes', 'Settings', 'Setări')}
+                    </button>
+                  </div>
+                </div>
+                {customGlbCostumes.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {customGlbCostumes.map((glb) => {
+                      const eq = appearance.customGlbCostume?.id === glb.id;
+                      return (
+                        <button
+                          key={`inv-glb-${glb.id}`}
+                          type="button"
+                          onClick={() => onSelectCustomGlb?.(eq ? null : glb.id)}
+                          className={`px-2 py-0.5 text-[9.5px] rounded-sm border ${
+                            eq
+                              ? 'bg-[#2f2412] border-[#f4c553] text-[#4ade80] font-semibold'
+                              : 'bg-[#120f0c] border-[#4b3d25] text-[#e5dcc5] hover:border-[#d8b057]'
+                          }`}
+                        >
+                          {eq ? 'EQ · ' : 'GLB · '}
+                          {glb.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-4 gap-1.5 max-h-[210px] overflow-y-auto shaiya-scroll pr-0.5">
+              {(() => {
+                const bagFiltered = filteredInventory.filter((item) => {
+                  if (invBagNum === 0) return true;
+                  const b = item.bag ?? 1;
+                  return b === invBagNum || (invBagNum === 1 && b === 0);
+                });
+                const slotCount = Math.max(16, Math.ceil(bagFiltered.length / 4) * 4);
+                return Array.from({ length: slotCount }, (_, idx) => {
+                  const item = bagFiltered[idx];
+                  const kindBadge =
+                    item && ['pet', 'wings', 'costume', 'mount', 'lapis', 'lapisia'].includes(item.kind)
+                      ? translateSlotKind(item.kind, lang).slice(0, 6)
+                      : null;
+                  return (
+                    <button
+                      key={item?.id ?? idx}
+                      type="button"
+                      onClick={() => {
+                        if (!item) return;
+                        setInspectedInvId(item.id);
+                        onUseInventoryItem(item.id);
+                      }}
+                      title={
+                        item
+                          ? `${translateItemName(item.name, lang)} — ${translateItemDescription(item.description, lang)}`
+                          : L('Ranura vacía', 'Empty slot', 'Slot gol')
+                      }
+                      className={`relative h-12 shaiya-subbox rounded-sm flex flex-col items-center justify-center p-1 hover:border-[#cfa44e] ${
+                        item?.equipped ? 'border-[#f4c553] bg-[#2f2412]/80' : ''
+                      }`}
+                    >
+                      {item ? (
+                        <>
+                          <div className="w-7 h-7 rounded-sm border border-[#6e562b] bg-[#14100b] flex items-center justify-center overflow-hidden p-0.5">
+                            <ItemSpriteIcon
+                              sheet={item.spriteSheet}
+                              cell={item.spriteCell}
+                              accent={item.accent}
+                            />
+                          </div>
+                          <span className="text-[8.5px] text-[#e9dcc0] truncate w-full text-center mt-0.5">
+                            {formatShortInvName(item, lang)}
+                            {item.enchantLevel ? ` +${item.enchantLevel}` : ''}
+                          </span>
+                          {item.equipped && (
+                            <span className="absolute top-0.5 left-1 text-[8px] font-bold text-[#4ade80]">
+                              EQ
+                            </span>
+                          )}
+                          {!item.equipped && kindBadge && (
+                            <span className="absolute top-0.5 left-0.5 text-[7px] font-semibold text-[#d8b760]">
+                              {kindBadge}
+                            </span>
+                          )}
+                          {item.qty > 1 && (
+                            <span className="absolute top-0.5 right-1 text-[9px] font-shaiya-num text-[#ffd66b]">
+                              {item.qty}
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <span className="text-[9px] text-[#4e422c]">—</span>
+                      )}
+                    </button>
+                  );
+                });
+              })()}
+            </div>
+
+            {(() => {
+              const insp = inventory.find((i) => i.id === inspectedInvId);
+              if (!insp) {
+                return (
+                  <p className="text-[10px] text-[#b4a482]">
+                    {t('inv.bagHint')}
+                  </p>
+                );
+              }
+              return (
+                <div className="shaiya-subbox p-1.5 rounded-sm text-[10px] space-y-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-[#fde68a] truncate">
+                      {translateItemName(insp.name, lang)}
+                      {insp.enchantLevel ? ` [+${insp.enchantLevel}]` : ''}
+                    </span>
+                    {insp.craftName && (
+                      <span className="text-[#93c5fd] font-shaiya-num shrink-0">{insp.craftName}</span>
+                    )}
+                  </div>
+                  {insp.gems && insp.gems.some((g) => g > 0) && (
+                    <div className="text-[#38bdf8] font-shaiya-num">
+                      Lapis: {insp.gems.map((g, i) => (g > 0 ? `#${i + 1}:${g}` : null)).filter(Boolean).join(' · ')}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+        </WindowFrame>
+      )}
+
+      {/* 5. QUEST [U] */}
+      {windowStates.quest === 'open' && (
+        <WindowFrame
+          id="quest"
+          title={t('win.quest')}
+          zIndex={getZ('quest')}
+          defaultPos={{ x: 140, y: 160 }}
+          widthClass="w-[310px]"
+          onFocus={onFocus}
+          onMinimize={onMinimize}
+          onClose={onClose}
+        >
+          <div className="space-y-2">
+            {quests.map((q) => {
+              const qLoc = translateQuest(q, lang);
+              const badge =
+                q.status === 'turned_in'
+                  ? { label: t('quest.completed'), color: 'text-[#9ca3af]' }
+                  : q.status === 'ready' || (q.status === 'active' && q.progress >= q.goal)
+                    ? { label: t('npc.questDoneBadge'), color: 'text-[#4ade80]' }
+                    : q.status === 'active'
+                      ? { label: t('quest.inProgress'), color: 'text-[#fde68a]' }
+                      : { label: `${t('quest.available')} (!)`, color: 'text-[#60a5fa]' };
+              return (
+                <div key={q.id} className="shaiya-subbox p-2 rounded-sm space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#f3cf72] truncate">{qLoc.title}</span>
+                    <span className="font-shaiya-num text-[11px] text-white shrink-0">
+                      {q.progress}/{q.goal}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[10.5px] text-[#c2b291]">
+                    <span>{translateMapName(q.zone, lang)} · {q.giver}</span>
+                    <span className={`font-semibold ${badge.color}`}>{badge.label}</span>
+                  </div>
+                  <div className="text-[10.5px] text-[#ded2b6] leading-snug">{qLoc.description}</div>
+                  <div className="text-[10.5px] text-[#7ed97e]">
+                    {t('quest.reward')}: {qLoc.rewardText}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </WindowFrame>
+      )}
+
+      {/* 6. GUILD & MAIL */}
+      {windowStates.guild === 'open' && (
+        <WindowFrame
+          id="guild"
+          title={t('win.guild')}
+          zIndex={getZ('guild')}
+          defaultPos={{ x: 180, y: 150 }}
+          widthClass="w-[310px]"
+          onFocus={onFocus}
+          onMinimize={onMinimize}
+          onClose={onClose}
+        >
+          <div className="space-y-2.5">
+            {!guild.created ? (
+              <div className="shaiya-subbox p-2.5 rounded-sm space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[#f3cf72] font-semibold">{t('guild.noGuildTitle')}</span>
+                  <span className="font-shaiya-num text-[10.5px] text-[#ffd86b]">5,000 {t('common.gold')}</span>
+                </div>
+                <p className="text-[10.5px] text-[#cbb993]">
+                  {t('guild.noGuildDesc')}
+                </p>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    maxLength={20}
+                    value={guildNameInput}
+                    onChange={(e) => setGuildNameInput(e.target.value)}
+                    placeholder={t('guild.namePlaceholder')}
+                    className="flex-1 min-w-0 px-2 py-1 rounded-sm bg-[#120e09] border border-[#6e562b] text-[#f5ecd8] text-[11px] focus:outline-none focus:border-[#f0c766]"
+                  />
+                  <button
+                    type="button"
+                    disabled={guildNameInput.trim().length < 3 || player.gold < 5000}
+                    onClick={() => {
+                      onCreateGuild(guildNameInput.trim());
+                      setGuildNameInput('');
+                    }}
+                    className="shaiya-btn px-3 py-1 rounded-sm text-[11px] font-semibold shrink-0 disabled:opacity-40"
+                  >
+                    {L('Crear', 'Create', 'Creează')}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="shaiya-subbox p-2.5 rounded-sm space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[#f3cf72] font-semibold">{t('win.guild')}: {guild.name}</div>
+                    <div className="text-[10.5px] text-[#cbb993]">
+                      {t('guild.rankLabel')}: {translateGuildRank(guild.rank, lang)} · {t('common.online')}:{' '}
+                      {guild.members.filter((m) => m.online).length}/{guild.members.length}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onLeaveGuild}
+                    className="px-2 py-1 rounded-sm bg-[#5a1f1b] border border-[#a9443b] text-[#fecaca] text-[10px] hover:border-[#f87171]"
+                  >
+                    {t('guild.disbandBtn')}
+                  </button>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="text-[10px] text-[#d8b760]">{t('guild.noticeLabel')}</div>
+                  <div className="flex gap-1">
+                    <input
+                      type="text"
+                      maxLength={60}
+                      value={guildNoticeDraft}
+                      onChange={(e) => setGuildNoticeDraft(e.target.value)}
+                      className="flex-1 min-w-0 px-2 py-0.5 rounded-sm bg-[#120e09] border border-[#5e4a25] text-[#ede2c8] text-[10.5px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => onUpdateGuildNotice(guildNoticeDraft)}
+                      className="shaiya-btn px-2 py-0.5 rounded-sm text-[10px]"
+                    >
+                      {t('common.save')}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1 max-h-28 overflow-y-auto shaiya-scroll">
+                  {guild.members.map((m) => (
+                    <div
+                      key={m.name}
+                      className="flex items-center justify-between text-[10.5px] px-1.5 py-0.5 bg-black/35 rounded-sm"
+                    >
+                      <span className={m.online ? 'text-[#e9f5db]' : 'text-[#7c7466]'}>
+                        {m.online ? '● ' : '○ '}
+                        {m.name} <span className="text-[#c8b282]">({translateClassName(m.className, lang)})</span>
+                      </span>
+                      <span className="text-[10px] text-[#a6987a]">
+                        {t('common.levelShort')}{m.level} · {translateGuildRank(m.role, lang)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="shaiya-subbox p-2 rounded-sm space-y-1.5">
+              <div className="flex items-center justify-between">
+                <div className="text-[#e6c675] font-semibold text-[11px]">{t('im.title')}</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onRefreshItemMail?.();
+                    onOpenWindow('itemmail');
+                  }}
+                  className="shaiya-btn px-2 py-0.5 rounded-sm text-[10px] font-semibold"
+                >
+                  {t('win.itemmail')} ({itemMailEntries.length})
+                </button>
+              </div>
+              <div className="text-[11px] text-[#d9d0bb]">
+                {itemMailEntries.length > 0
+                  ? L(
+                      `Tienes ${itemMailEntries.length} objeto(s) enviados por el servidor listos para reclamar.`,
+                      `You have ${itemMailEntries.length} server gift item(s) ready to claim.`,
+                      `Ai ${itemMailEntries.length} obiect(e) de la server gata de revendicat.`
+                    )
+                  : `• ${t('im.empty')}`}
+              </div>
+            </div>
+          </div>
+        </WindowFrame>
+      )}
+
+      {/* 7. BLACKSMITH / HERRERO (REPARAR · ENLAZAR LAPIS · EXTRAER · ENCANTAR · VENDER · RECREAR) */}
+      {windowStates.blacksmith === 'open' && (() => {
+        const gearList = inventory.filter(
+          (i) => i.kind === 'weapon' || i.kind === 'shield' || i.kind === 'armor' || i.kind === 'helmet'
+        );
+        const lapisList = inventory.filter((i) => i.kind === 'lapis' || i.itemType === 30);
+        const lapisiaList = inventory.filter((i) => i.kind === 'lapisia' || i.itemType === 95);
+        const linkHammers = inventory.filter(
+          (i) => i.kind === 'hammer' || ((i.itemType === 44 || i.itemType === 100) && (i.effect === 36 || i.effect === 69))
+        );
+        const extractHammers = inventory.filter(
+          (i) => i.kind === 'hammer' || ((i.itemType === 44 || i.itemType === 100) && i.effect === 58)
+        );
+        const activeGear = gearList.find((g) => g.id === selectedSmithGearId) ?? gearList[0];
+        const activeLapis = lapisList.find((l) => l.id === selectedSmithLapisId) ?? lapisList[0];
+        const activeLapisia = lapisiaList.find((l) => l.id === selectedSmithLapisiaId) ?? lapisiaList[0];
+        const activeLinkHammer = linkHammers.find((h) => h.id === selectedSmithHammerId) ?? linkHammers[0];
+        const activeExtractHammer = extractHammers.find((h) => h.id === selectedSmithHammerId) ?? extractHammers[0];
+
+        return (
+          <WindowFrame
+            id="blacksmith"
+            title={`${t('win.blacksmith')} — ${t('bs.tab.reparar')} · Lapis · ${t('bs.tab.encantar')}`}
+            zIndex={getZ('blacksmith')}
+            defaultPos={{ x: 160, y: 110 }}
+            widthClass="w-[min(410px,96vw)]"
+            onFocus={onFocus}
+            onMinimize={onMinimize}
+            onClose={onClose}
+          >
+            <div className="space-y-2">
+              <div className="flex items-center justify-between shaiya-subbox px-2.5 py-1 text-[11px]">
+                <span className="text-[#d8b760]">{L('Oro disponible', 'Available Gold', 'Aur disponibil')}</span>
+                <span className="font-shaiya-num text-[#ffd86b]">
+                  {player.gold.toLocaleString()} {t('common.gold')}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1">
+                {(
+                  [
+                    { id: 'repair', label: t('bs.tab.reparar') },
+                    { id: 'link', label: t('bs.tab.enlazar') },
+                    { id: 'extract', label: t('bs.tab.extraer') },
+                    { id: 'enchant', label: t('bs.tab.encantar') },
+                    { id: 'sell', label: t('bs.tab.vender') },
+                    { id: 'recreate', label: t('bs.tab.recrear') },
+                  ] as const
+                ).map((bt) => (
+                  <button
+                    key={bt.id}
+                    type="button"
+                    onClick={() => setSmithTab(bt.id)}
+                    className={`py-1.5 rounded-sm border text-[10.5px] font-semibold ${
+                      smithTab === bt.id
+                        ? 'bg-[#3e2f16] border-[#ebc262] text-[#fff2cc]'
+                        : 'bg-[#17130f] border-[#4b3c23] text-[#cbb88c]'
+                    }`}
+                  >
+                    {bt.label}
+                  </button>
+                ))}
+              </div>
+
+              {smithTab === 'repair' && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between px-0.5">
+                    <span className="text-[10.5px] text-[#cbb88c]">
+                      {L('Restaura la durabilidad de tu equipo.', 'Restores durability of your equipped gear.', 'Restabilește durabilitatea echipamentului.')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onRepairItem?.('all')}
+                      className="shaiya-btn px-2.5 py-1 rounded-sm text-[10.5px] font-bold"
+                    >
+                      {L('Reparar Todo', 'Repair All', 'Repară Tot')}
+                    </button>
+                  </div>
+                  <div className="space-y-1 max-h-[220px] overflow-y-auto shaiya-scroll">
+                    {gearList.map((item) => {
+                      const q = item.quality ?? 500;
+                      const maxQ = item.maxDurability ?? 500;
+                      return (
+                        <div key={item.id} className="shaiya-subbox p-2 rounded-sm flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <div className="w-7 h-7 rounded-sm border border-[#6e562b] bg-[#14100b] flex items-center justify-center shrink-0">
+                              <ItemSpriteIcon sheet={item.spriteSheet} cell={item.spriteCell} accent={item.accent} />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-[11px] font-semibold text-[#f5ecd8] truncate">
+                                {translateItemName(item.name, lang)}
+                              </div>
+                              <div className="text-[10px] font-shaiya-num text-[#86efac]">
+                                {L('Durabilidad', 'Durability', 'Durabilitate')}: {q}/{maxQ}
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onRepairItem?.(item.id)}
+                            className="shaiya-btn px-2.5 py-1 rounded-sm text-[10.5px] font-semibold shrink-0"
+                          >
+                            {t('bs.repairOneBtn')}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {smithTab === 'link' && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    <div className="shaiya-subbox p-2 rounded-sm space-y-1">
+                      <div className="text-[10px] text-[#d8b760] font-semibold">
+                        {t('bs.selectGearLabel')} ({gearList.length})
+                      </div>
+                      <select
+                        value={activeGear?.id ?? ''}
+                        onChange={(e) => setSelectedSmithGearId(e.target.value)}
+                        className="w-full bg-[#120e09] border border-[#6e562b] rounded-sm px-1.5 py-1 text-[11px] text-white"
+                      >
+                        {gearList.map((g) => (
+                          <option key={g.id} value={g.id}>{translateItemName(g.name, lang)}</option>
+                        ))}
+                      </select>
+                      {activeGear && (
+                        <div className="flex items-center gap-1 pt-1">
+                          {Array.from({ length: 6 }, (_, s) => {
+                            const gVal = activeGear.gems?.[s] ?? 0;
+                            return (
+                              <span
+                                key={s}
+                                className={`w-5 h-5 rounded-sm border flex items-center justify-center text-[9px] font-shaiya-num ${
+                                  gVal > 0 ? 'bg-[#1e3a5f] border-[#60a5fa] text-white' : 'bg-black/40 border-[#4b3c23] text-[#6d5f44]'
+                                }`}
+                              >
+                                {gVal > 0 ? gVal : '○'}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                    <div className="shaiya-subbox p-2 rounded-sm space-y-1">
+                      <div className="text-[10px] text-[#d8b760] font-semibold">
+                        {t('bs.selectLapisLabel')} ({lapisList.length})
+                      </div>
+                      <select
+                        value={activeLapis?.id ?? ''}
+                        onChange={(e) => setSelectedSmithLapisId(e.target.value)}
+                        className="w-full bg-[#120e09] border border-[#6e562b] rounded-sm px-1.5 py-1 text-[11px] text-white"
+                      >
+                        {lapisList.length === 0 ? (
+                          <option value="">{t('bs.noLapis')}</option>
+                        ) : (
+                          lapisList.map((l) => (
+                            <option key={l.id} value={l.id}>{translateItemName(l.name, lang)} (x{l.qty})</option>
+                          ))
+                        )}
+                      </select>
+                      <select
+                        value={selectedSmithHammerId}
+                        onChange={(e) => setSelectedSmithHammerId(e.target.value)}
+                        className="w-full bg-[#120e09] border border-[#4a3c23] rounded-sm px-1.5 py-1 text-[10.5px] text-[#cbb88c]"
+                      >
+                        <option value="">
+                          {L(`Martillo opcional (${linkHammers.length} disp.)`, `Optional Hammer (${linkHammers.length} avail.)`, `Ciocan opțional (${linkHammers.length} disp.)`)}
+                        </option>
+                        {linkHammers.map((h) => (
+                          <option key={h.id} value={h.id}>{translateItemName(h.name, lang)} (x{h.qty})</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!activeGear || !activeLapis || !onLinkLapis}
+                    onClick={() => activeGear && activeLapis && onLinkLapis?.(activeLapis.id, activeGear.id, activeLinkHammer?.id)}
+                    className="w-full min-h-[38px] shaiya-btn rounded-sm text-xs font-bold disabled:opacity-40"
+                  >
+                    {t('bs.linkBtn')}
+                  </button>
+                </div>
+              )}
+
+              {smithTab === 'extract' && (
+                <div className="space-y-2">
+                  <div className="shaiya-subbox p-2 rounded-sm space-y-1.5">
+                    <div className="text-[10px] text-[#d8b760] font-semibold">{t('bs.extractTitle')}</div>
+                    <select
+                      value={activeGear?.id ?? ''}
+                      onChange={(e) => setSelectedSmithGearId(e.target.value)}
+                      className="w-full bg-[#120e09] border border-[#6e562b] rounded-sm px-1.5 py-1 text-[11px] text-white"
+                    >
+                      {gearList.map((g) => (
+                        <option key={g.id} value={g.id}>{translateItemName(g.name, lang)}</option>
+                      ))}
+                    </select>
+                    <select
+                      value={selectedSmithHammerId}
+                      onChange={(e) => setSelectedSmithHammerId(e.target.value)}
+                      className="w-full bg-[#120e09] border border-[#4a3c23] rounded-sm px-1.5 py-1 text-[10.5px] text-[#cbb88c]"
+                    >
+                      <option value="">
+                        {L(`Martillo Extractor opcional (${extractHammers.length} disp.)`, `Optional Extraction Hammer (${extractHammers.length} avail.)`, `Ciocan Extractor opțional (${extractHammers.length} disp.)`)}
+                      </option>
+                      {extractHammers.map((h) => (
+                        <option key={h.id} value={h.id}>{translateItemName(h.name, lang)} (x{h.qty})</option>
+                      ))}
+                    </select>
+                  </div>
+                  {activeGear && (
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(activeGear.gems ?? [0, 0, 0, 0, 0, 0]).map((gVal, idx) => (
+                        <button
+                          key={`ext-${idx}`}
+                          type="button"
+                          disabled={gVal <= 0 || !onExtractLapis}
+                          onClick={() => onExtractLapis?.(activeGear.id, idx, activeExtractHammer?.id)}
+                          className="shaiya-btn py-1.5 px-2 rounded-sm text-[10.5px] disabled:opacity-35"
+                        >
+                          {L('Ranura', 'Slot', 'Slot')} #{idx + 1}:{' '}
+                          {gVal > 0 ? `#${gVal} (${t('bs.tab.extraer')})` : L('Vacía', 'Empty', 'Gol')}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!activeGear || !(activeGear.gems?.some((g) => g > 0)) || !onExtractLapis}
+                    onClick={() => activeGear && onExtractLapis?.(activeGear.id, 'all', activeExtractHammer?.id)}
+                    className="w-full min-h-[36px] shaiya-btn rounded-sm text-xs font-bold disabled:opacity-40"
+                  >
+                    {t('bs.extractBtn')}
+                  </button>
+                </div>
+              )}
+
+              {smithTab === 'enchant' && (
+                <div className="space-y-1.5">
+                  <div className="shaiya-subbox p-1.5 rounded-sm flex items-center justify-between gap-2 text-[10.5px]">
+                    <span className="text-[#d8b760]">Lapisia:</span>
+                    <select
+                      value={activeLapisia?.id ?? ''}
+                      onChange={(e) => setSelectedSmithLapisiaId(e.target.value)}
+                      className="flex-1 bg-[#120e09] border border-[#6e562b] rounded-sm px-1.5 py-0.5 text-[10.5px] text-white"
+                    >
+                      {lapisiaList.length === 0 ? (
+                        <option value="">{L('Modo Oro directo (sin Lapisia en bolsa)', 'Direct Gold mode (no Lapisia)', 'Mod Aur direct (fără Lapisia)')}</option>
+                      ) : (
+                        lapisiaList.map((l) => (
+                          <option key={l.id} value={l.id}>{translateItemName(l.name, lang)} (x{l.qty})</option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+                  <div className="space-y-1.5 max-h-[205px] overflow-y-auto shaiya-scroll pr-0.5">
+                    {gearList.map((item) => {
+                      const lvl = item.enchantLevel ?? 0;
+                      const maxed = lvl >= 20;
+                      const cost = 1500 + lvl * 900;
+                      const chance = Math.max(35, 95 - lvl * 3);
+                      return (
+                        <div
+                          key={item.id}
+                          className="shaiya-subbox p-2 rounded-sm flex items-center justify-between gap-2"
+                        >
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <div className="w-7 h-7 rounded-sm border border-[#6e562b] bg-[#14100b] flex items-center justify-center shrink-0 overflow-hidden p-0.5">
+                              <ItemSpriteIcon sheet={item.spriteSheet} cell={item.spriteCell} accent={item.accent} />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[11px] font-semibold text-[#f5ecd8] truncate">
+                                {translateItemName(item.name, lang)} {lvl > 0 && <span className="text-[#4ade80]">[+{lvl}]</span>}
+                              </div>
+                              <div className="text-[10px] text-[#cbb88c]">
+                                {!maxed
+                                  ? formatUiText(lang, 'bs.enchantChance', { chance, cost: cost.toLocaleString() })
+                                  : t('bs.enchantMax')}
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={maxed || player.gold < cost}
+                            onClick={() => onEnchantItem(item.id, activeLapisia?.id)}
+                            className="shaiya-btn px-2.5 py-1.5 rounded-sm text-[10.5px] font-semibold shrink-0 disabled:opacity-40"
+                          >
+                            {maxed ? 'MAX' : formatUiText(lang, 'bs.enchantBtn', { next: lvl + 1 })}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {smithTab === 'sell' && (
+                <div className="space-y-1.5 max-h-[235px] overflow-y-auto shaiya-scroll pr-0.5">
+                  {inventory.length === 0 ? (
+                    <div className="shaiya-subbox p-3 text-center text-[#b4a482]">
+                      {t('wh.invEmpty')}
+                    </div>
+                  ) : (
+                    inventory.map((item) => {
+                      const price =
+                        item.sellPrice ??
+                        (item.kind === 'weapon'
+                          ? 950
+                          : item.kind === 'armor'
+                            ? 800
+                            : item.kind === 'shield' || item.kind === 'helmet'
+                              ? 650
+                              : 120);
+                      return (
+                        <div
+                          key={item.id}
+                          className="shaiya-subbox p-2 rounded-sm flex items-center justify-between gap-2"
+                        >
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <div className="w-7 h-7 rounded-sm border border-[#6e562b] bg-[#14100b] flex items-center justify-center shrink-0 overflow-hidden p-0.5">
+                              <ItemSpriteIcon sheet={item.spriteSheet} cell={item.spriteCell} accent={item.accent} />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[11px] font-semibold text-[#f5ecd8] truncate">
+                                {translateItemName(item.name, lang)}
+                                {item.enchantLevel ? ` [+${item.enchantLevel}]` : ''}
+                                {item.qty > 1 ? ` x${item.qty}` : ''}
+                              </div>
+                              <div className="text-[10px] text-[#cbb88c]">
+                                {item.equipped
+                                  ? L('Equipado (desequipa para vender)', 'Equipped (unequip to sell)', 'Echipat (dezechipează pentru a vinde)')
+                                  : L(`Precio NPC: +${price.toLocaleString()} Oro`, `NPC Price: +${price.toLocaleString()} Gold`, `Preț NPC: +${price.toLocaleString()} Aur`)}
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={Boolean(item.equipped)}
+                            onClick={() => onSellItem(item.id)}
+                            className="shaiya-btn px-2.5 py-1.5 rounded-sm text-[10.5px] font-semibold shrink-0 disabled:opacity-40"
+                          >
+                            {t('bs.tab.vender')}
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+
+              {smithTab === 'recreate' && (
+                <div className="space-y-1.5 max-h-[235px] overflow-y-auto shaiya-scroll pr-0.5">
+                  <p className="text-[10.5px] text-[#cbb88c] px-0.5">
+                    {t('bs.recreateTitle')}
+                  </p>
+                  {gearList.map((item) => (
+                    <div
+                      key={item.id}
+                      className="shaiya-subbox p-2 rounded-sm flex items-center justify-between gap-2"
+                    >
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <div className="w-7 h-7 rounded-sm border border-[#6e562b] bg-[#14100b] flex items-center justify-center shrink-0 overflow-hidden p-0.5">
+                          <ItemSpriteIcon sheet={item.spriteSheet} cell={item.spriteCell} accent={item.accent} />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[11px] font-semibold text-[#f5ecd8] truncate">
+                            {translateItemName(item.name, lang)}
+                            {item.enchantLevel ? ` [+${item.enchantLevel}]` : ''}
+                          </div>
+                          <div className="text-[10px] text-[#93c5fd] truncate">
+                            {item.recreateBonus
+                              ? `Bonus: ${item.recreateBonus}`
+                              : L('Sin atributo recreado', 'No recreated bonus', 'Fără atribut recreat')}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={player.gold < 2000}
+                        onClick={() => onRecreateItem(item.id)}
+                        className="shaiya-btn px-2.5 py-1.5 rounded-sm text-[10.5px] font-semibold shrink-0 disabled:opacity-40"
+                      >
+                        {t('bs.recreateBtn')}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </WindowFrame>
+        );
+      })()}
+
+      {/* 8. ALMACÉN / WAREHOUSE (120 RANURAS · BAG 100) */}
+      {windowStates.warehouse === 'open' && (
+        <WindowFrame
+          id="warehouse"
+          title={`${t('win.warehouse')} (${warehouseItems.length}/120)`}
+          zIndex={getZ('warehouse')}
+          defaultPos={{ x: 185, y: 115 }}
+          widthClass="w-[min(640px,96vw)]"
+          onFocus={onFocus}
+          onMinimize={onMinimize}
+          onClose={onClose}
+        >
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <input
+                type="text"
+                value={warehouseSearch}
+                onChange={(e) => setWarehouseSearch(e.target.value)}
+                placeholder={`${t('common.search')}...`}
+                className="flex-1 shaiya-subbox px-2 py-1 text-[11px] text-white placeholder-[#8e7d60]"
+              />
+              <span className="font-shaiya-num text-[11px] text-[#ffd86b]">
+                {player.gold.toLocaleString()} {t('common.gold')}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {/* Vault Bag 100 */}
+              <div className="shaiya-subbox p-2 rounded-sm space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-bold text-[#fde68a]">
+                  <span>{t('wh.vaultTitle')} (Bag 100)</span>
+                  <span className="font-shaiya-num text-[#86efac]">{warehouseItems.length}/120</span>
+                </div>
+                <div className="space-y-1 max-h-[245px] overflow-y-auto shaiya-scroll pr-0.5">
+                  {warehouseItems.length === 0 ? (
+                    <div className="py-8 text-center text-[11px] text-[#9e8e6e]">
+                      {t('wh.vaultEmpty')}
+                    </div>
+                  ) : (
+                    warehouseItems
+                      .filter((w) => {
+                        const q = warehouseSearch.trim().toLowerCase();
+                        return (
+                          !q ||
+                          w.name.toLowerCase().includes(q) ||
+                          translateItemName(w.name, lang).toLowerCase().includes(q)
+                        );
+                      })
+                      .map((wItem) => (
+                        <div key={wItem.id} className="flex items-center justify-between gap-2 p-1.5 rounded-sm bg-black/50 border border-[#4b3c23]">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <div className="w-7 h-7 rounded-sm border border-[#6e562b] bg-[#14100b] flex items-center justify-center shrink-0">
+                              <ItemSpriteIcon sheet={wItem.spriteSheet} cell={wItem.spriteCell} accent={wItem.accent} />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-[11px] font-semibold text-[#f5ecd8] truncate">
+                                {translateItemName(wItem.name, lang)} {wItem.qty > 1 ? `x${wItem.qty}` : ''}
+                              </div>
+                              <div className="text-[9.5px] font-shaiya-num text-[#cbb88c]">
+                                {L('Ranura', 'Slot', 'Slot')} 100:{wItem.bagSlot ?? wItem.slot ?? 0}
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onWithdrawWarehouse?.(wItem)}
+                            className="shaiya-btn px-2 py-1 rounded-sm text-[10px] font-semibold shrink-0"
+                          >
+                            {t('wh.withdrawBtn')}
+                          </button>
+                        </div>
+                      ))
+                  )}
+                </div>
+              </div>
+
+              {/* Player Bags to Deposit */}
+              <div className="shaiya-subbox p-2 rounded-sm space-y-1.5">
+                <div className="text-[11px] font-bold text-[#93c5fd]">{t('wh.invTitle')}</div>
+                <div className="space-y-1 max-h-[245px] overflow-y-auto shaiya-scroll pr-0.5">
+                  {inventory
+                    .filter((i) => {
+                      if (i.equipped) return false;
+                      const q = warehouseSearch.trim().toLowerCase();
+                      return (
+                        !q ||
+                        i.name.toLowerCase().includes(q) ||
+                        translateItemName(i.name, lang).toLowerCase().includes(q)
+                      );
+                    })
+                    .map((item) => (
+                      <div key={item.id} className="flex items-center justify-between gap-2 p-1.5 rounded-sm bg-black/50 border border-[#4b3c23]">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <div className="w-7 h-7 rounded-sm border border-[#6e562b] bg-[#14100b] flex items-center justify-center shrink-0">
+                            <ItemSpriteIcon sheet={item.spriteSheet} cell={item.spriteCell} accent={item.accent} />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-semibold text-[#f5ecd8] truncate">
+                              {translateItemName(item.name, lang)} {item.qty > 1 ? `x${item.qty}` : ''}
+                            </div>
+                            <div className="text-[9.5px] text-[#cbb88c] truncate">
+                              {L('Bolsa', 'Bag', 'Sac')} {item.bag ?? 1}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={warehouseItems.length >= 120}
+                          onClick={() => onDepositWarehouse?.(item)}
+                          className="shaiya-btn px-2 py-1 rounded-sm text-[10px] font-semibold shrink-0 disabled:opacity-40"
+                        >
+                          {t('wh.depositBtn')}
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </WindowFrame>
+      )}
+
+      {/* 9. ITEMMAIL / BUZÓN DE PRODUCTOS DEL SERVIDOR */}
+      {windowStates.itemmail === 'open' && (
+        <WindowFrame
+          id="itemmail"
+          title={`${t('im.title')} (${itemMailEntries.length})`}
+          zIndex={getZ('itemmail')}
+          defaultPos={{ x: 220, y: 125 }}
+          widthClass="w-[min(640px,96vw)]"
+          onFocus={onFocus}
+          onMinimize={onMinimize}
+          onClose={onClose}
+        >
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2 shaiya-subbox px-2.5 py-1.5">
+              <div className="text-[11px] text-[#ded2b6]">
+                {L(
+                  'Objetos y productos enviados por el servidor a tu cuenta.',
+                  'Items and server rewards delivered to your account.',
+                  'Obiecte și recompense trimise de server în contul tău.'
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => onRefreshItemMail?.()}
+                className="shaiya-btn px-2.5 py-1 rounded-sm text-[10.5px] font-semibold shrink-0"
+              >
+                {t('im.refreshBtn')}
+              </button>
+            </div>
+
+            {itemMailEntries.length === 0 ? (
+              <div className="shaiya-subbox p-6 text-center text-[11.5px] text-[#b4a482]">
+                {t('im.empty')}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-[300px] overflow-y-auto shaiya-scroll pr-0.5">
+                {itemMailEntries.map((entry) => (
+                  <div
+                    key={`im-${entry.slot}-${entry.itemId}`}
+                    className="shaiya-subbox p-2 rounded-sm border border-[#6e562b] flex flex-col justify-between gap-2"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="w-9 h-9 rounded-sm border border-[#8e6f38] bg-[#14100b] flex items-center justify-center shrink-0">
+                        <ItemSpriteIcon sheet={entry.spriteSheet} cell={entry.spriteCell} accent={entry.accent} />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[11.5px] font-bold text-[#fde68a] truncate">
+                          {translateItemName(entry.name, lang)}
+                        </div>
+                        <div className="flex items-center justify-between text-[10px] font-shaiya-num text-[#cbb88c]">
+                          <span>{formatUiText(lang, 'im.slotLabel', { slot: entry.slot })}</span>
+                          <span className="text-[#86efac]">x{entry.count}</span>
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onTakeItemMail?.(entry.slot)}
+                      className="w-full min-h-[34px] shaiya-btn rounded-sm text-[11px] font-bold"
+                    >
+                      {t('im.takeBtn')}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </WindowFrame>
+      )}
+
+      {/* 10. OPTIONS (WITH LANGUAGE SWITCHER) */}
+      {windowStates.options === 'open' && (
+        <WindowFrame
+          id="options"
+          title={t('win.options')}
+          zIndex={getZ('options')}
+          defaultPos={{ x: 210, y: 75 }}
+          widthClass="w-[335px]"
+          onFocus={onFocus}
+          onMinimize={onMinimize}
+          onClose={onClose}
+        >
+          <div className="space-y-2.5 text-[11px]">
+            {/* Language Switcher */}
+            <div className="shaiya-subbox px-2.5 py-2 space-y-1.5 border border-[#8e6f38]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#f3cf72]">
+                  🌐 {t('lang.sectionTitle')}
+                </span>
+                <span className="text-[10px] text-[#86efac] font-semibold">
+                  {LANGUAGE_OPTIONS.find((l) => l.code === lang)?.flag}{' '}
+                  {LANGUAGE_OPTIONS.find((l) => l.code === lang)?.nativeName}
+                </span>
+              </div>
+              <p className="text-[10px] text-[#cbb88c] leading-snug">
+                {t('lang.sectionSubtitle')}
+              </p>
+              <div className="grid grid-cols-3 gap-1">
+                {LANGUAGE_OPTIONS.map((opt) => {
+                  const active = lang === opt.code;
+                  return (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      onClick={() => setLang(opt.code)}
+                      className={`py-1.5 px-1 rounded-sm border text-[10.5px] font-semibold flex items-center justify-center gap-1 transition-colors ${
+                        active
+                          ? 'bg-[#463620] border-[#ebc262] text-[#fff2cc]'
+                          : 'bg-[#17130f] border-[#4b3c23] text-[#cbb88c] hover:text-white'
+                      }`}
+                    >
+                      <span>{opt.flag}</span>
+                      <span>{opt.nativeName}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Resolution */}
+            <div className="shaiya-subbox px-2.5 py-2 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-[#f3cf72]">{t('opt.resolutionTitle')}</span>
+                <span className="text-[10px] text-[#cbb88c] uppercase">
+                  {t(`opt.resolution.${resolutionPreset}`)}
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                {RESOLUTION_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onChangeResolution(opt.id)}
+                    className={`py-1 rounded-sm border text-[10.5px] font-semibold ${
+                      resolutionPreset === opt.id
+                        ? 'bg-[#3e2f16] border-[#ebc262] text-[#fff2cc]'
+                        : 'bg-[#17130f] border-[#4b3c23] text-[#cbb88c]'
+                    }`}
+                    title={`${opt.hint}`}
+                  >
+                    {t(`opt.resolution.${opt.id}`)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 3 Audio Volumes */}
+            <div className="shaiya-subbox px-2.5 py-2 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-[#f3cf72]">{t('opt.audioTitle')}</span>
+                <button
+                  type="button"
+                  onClick={onToggleMute}
+                  className="shaiya-btn px-2 py-0.5 rounded-sm text-[10px]"
+                >
+                  {soundMuted ? t('opt.unmuteAll') : t('opt.muteAll')}
+                </button>
+              </div>
+
+              <div className="space-y-0.5">
+                <div className="flex justify-between text-[10.5px]">
+                  <span>{t('opt.musicLabel')}</span>
+                  <span className="font-shaiya-num text-[#fde68a]">
+                    {Math.round(musicVolume * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round(musicVolume * 100)}
+                  onChange={(e) => onChangeMusicVolume(Number(e.target.value) / 100)}
+                  className="w-full accent-[#d4a94d]"
+                />
+              </div>
+
+              <div className="space-y-0.5">
+                <div className="flex justify-between text-[10.5px]">
+                  <span>{t('opt.ambientLabel')}</span>
+                  <span className="font-shaiya-num text-[#86efac]">
+                    {Math.round(ambientVolume * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round(ambientVolume * 100)}
+                  onChange={(e) => onChangeAmbientVolume(Number(e.target.value) / 100)}
+                  className="w-full accent-[#4ade80]"
+                />
+              </div>
+
+              <div className="space-y-0.5">
+                <div className="flex justify-between text-[10.5px]">
+                  <span>{t('opt.sfxLabel')}</span>
+                  <span className="font-shaiya-num text-[#fca5a5]">
+                    {Math.round(sfxVolume * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round(sfxVolume * 100)}
+                  onChange={(e) => onChangeSfxVolume(Number(e.target.value) / 100)}
+                  className="w-full accent-[#f87171]"
+                />
+              </div>
+            </div>
+
+            {/* Quick NPC & Guild Menu */}
+            <div className="shaiya-subbox px-2.5 py-2 space-y-1.5">
+              <div className="font-semibold text-[#f3cf72]">{t('opt.quickAccessTitle')}</div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onOpenWindow('blacksmith')}
+                  className="shaiya-btn px-2 py-1.5 rounded-sm text-[10.5px] font-semibold"
+                >
+                  {t('opt.btnBlacksmith')} ({t('bs.tab.encantar')})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenWindow('guild')}
+                  className="shaiya-btn px-2 py-1.5 rounded-sm text-[10.5px] font-semibold"
+                >
+                  {t('opt.btnGuild')}
+                </button>
+              </div>
+            </div>
+
+            {/* Touch & Camera */}
+            <div className="flex items-center justify-between shaiya-subbox px-2.5 py-1.5">
+              <span>{t('opt.touchButtons')}</span>
+              <button
+                type="button"
+                onClick={onToggleTouchControls}
+                className="shaiya-btn px-2.5 py-1 rounded-sm text-[10.5px]"
+              >
+                {touchControlsEnabled ? t('common.on') : t('common.off')}
+              </button>
+            </div>
+
+            <div className="shaiya-subbox px-2.5 py-1.5 space-y-0.5">
+              <div className="flex justify-between">
+                <span>{t('opt.cameraSensitivity')}</span>
+                <span className="font-shaiya-num text-[#f3cf72]">
+                  {cameraSensitivity.toFixed(1)}x
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0.5}
+                max={2.0}
+                step={0.1}
+                value={cameraSensitivity}
+                onChange={(e) => onChangeSensitivity(Number(e.target.value))}
+                className="w-full accent-[#d4a94d]"
+              />
+            </div>
+
+            {/* Exit Controls */}
+            <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  onClose('options');
+                  onExitToCharacterSelect();
+                }}
+                className="shaiya-btn py-1.5 rounded-sm text-[10.5px] font-semibold"
+              >
+                {t('opt.returnCharSelect')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose('options');
+                  onExitGame();
+                }}
+                className="py-1.5 rounded-sm bg-gradient-to-b from-[#6e2420] to-[#3d110f] border border-[#b4534a] text-[#fee2e2] hover:border-[#f87171] text-[10.5px] font-semibold"
+              >
+                {t('opt.logoutAccount')}
+              </button>
+            </div>
+
+            <div className="flex justify-center pt-0.5">
+              <PWAInstallButton compact />
+            </div>
+          </div>
+        </WindowFrame>
+      )}
+    </>
+  );
+};
