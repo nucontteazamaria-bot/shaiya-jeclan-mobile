@@ -86,6 +86,9 @@ export interface ShaiyaClientEvents {
   onCharactersSync?: (characters: SavedCharacter[]) => void;
   onPlayerSpawn?: (pos: { x: number; y: number; z: number; yaw: number }) => void;
   onMapChange?: (dest: { mapId: number; x: number; y: number; z: number }) => void;
+  onPortalError?: (portalIdx: number, code: number) => void;
+  onGateKeeperResult?: (ok: boolean, goldRemaining?: number) => void;
+  onReturnToCharSelect?: (reason: 'death_ultimate' | 'server_return', characters: SavedCharacter[]) => void;
   onStatsSync?: (patch: ShaiyaStatsSyncPatch) => void;
   onExpGain?: (exp: number, bonus: number) => void;
   onLevelUp?: (level: number, statPts: number, skillPts: number) => void;
@@ -109,6 +112,49 @@ export interface ShaiyaClientEvents {
   onMallCatalogSync?: (points: number, products: ServerMallProductInfo[]) => void;
   onItemMailSync?: (entries: ItemMailEntry[]) => void;
   onItemMailTaken?: (slot: number, bag: number, bagSlot: number) => void;
+  onWhisper?: (msg: { fromName: string; text: string }) => void;
+  onDuelInvite?: (inv: {
+    fromCharId: number;
+    fromId: string;
+    fromName: string;
+    fromFaction: FactionId;
+    fromLevel: number;
+    fromClass: string;
+  }) => void;
+  onDuelState?: (ev: {
+    status: 'accepted' | 'declined' | 'active' | 'ended';
+    opponentCharId?: number;
+    opponentId?: string;
+    opponentName?: string;
+    code?: number;
+  }) => void;
+  onPartyInvite?: (inv: {
+    isAlliance: boolean;
+    fromCharId: number;
+    fromId: string;
+    fromName: string;
+    fromFaction: FactionId;
+    fromLevel: number;
+    fromClass: string;
+  }) => void;
+  onPartySync?: (ev: {
+    isAlliance: boolean;
+    event: 'joined' | 'declined' | 'left' | 'disbanded' | 'member_joined' | 'member_left';
+    actorCharId?: number;
+    actorId?: string;
+    actorName?: string;
+    members?: Array<{
+      id: string;
+      charId: number;
+      name: string;
+      faction: FactionId;
+      className: string;
+      level: number;
+      hp: number;
+      maxHp: number;
+      mapId: number;
+    }>;
+  }) => void;
 }
 
 interface PendingWaiter {
@@ -135,6 +181,7 @@ const OP_CHAR_SELECT = 0x0104;
 const OP_CHAR_DETAILS = 0x0105;
 const OP_CHAR_INVENTORY = 0x0106;
 const OP_CHAR_RETURN_SELECT = 0x0107;
+const OP_CHAR_SKILLS = 0x0108;
 const OP_ACCOUNT_FACTION = 0x0109;
 
 const OP_ZONE_ENTER = 0x0201;
@@ -147,18 +194,26 @@ const OP_SKILL_UPGRADE = 0x0209;
 const OP_PORTAL_USE = 0x020a;
 const OP_MAP_TELEPORT = 0x020b;
 const OP_GATEKEEPER_TELEPORT = 0x020c;
+const OP_DUEL_END = 0x021c;
+const OP_DUEL_INVITE = 0x021d;
+const OP_DUEL_RESPONSE = 0x021e;
+const OP_DUEL_START = 0x021f;
+const OP_DUEL_RESULT = 0x0220;
 
 const OP_PLAYER_SPAWN = 0x0303;
 const OP_PLAYER_MOVE = 0x0501;
+const OP_PLAYER_ATTACK_PVP = 0x0502;
 const OP_PLAYER_ATTACK = 0x0503;
 const OP_PLAYER_DEATH = 0x0504;
 const OP_PLAYER_REVIVE = 0x0505;
 const OP_CHAR_LEVEL_UP = 0x0508;
+const OP_PLAYER_USE_ITEM = 0x050a;
 const OP_MAX_STAT_UPDATE = 0x050b;
 const OP_PLAYER_SKILL = 0x0511;
 const OP_PLAYER_SKILL_MOB = 0x0517;
 const OP_MAX_STATS_INIT = 0x0521;
 const OP_PLAYER_STATS = 0x0526;
+const OP_SKILL_REJECT = 0x0527;
 const OP_PLAYER_REBIRTH = 0x0553;
 const OP_ITEM_REPAIR = 0x0554;
 const OP_TOWN_RECALL = 0x0556;
@@ -171,12 +226,27 @@ const OP_EXTRACT_LAPIS = 0x0802;
 const OP_ENCHANT_ITEM = 0x0805;
 const OP_QUEST_ACCEPT = 0x0902;
 const OP_QUEST_FINISH = 0x0903;
+const OP_NPC_ENTER = 0x0e01;
+const OP_NPC_LEAVE = 0x0e02;
+
+const OP_PARTY_LIST = 0x0b01;
+const OP_PARTY_INVITE = 0x0b02;
+const OP_PARTY_RESPONSE = 0x0b03;
+const OP_PARTY_MEMBER_JOIN = 0x0b04;
+const OP_PARTY_LEAVE = 0x0b05;
+const OP_PARTY_DISBAND = 0x0b06;
+const OP_PARTY_INVITE_NAME = 0x0b09;
+const OP_RAID_LIST = 0x0b11;
+const OP_RAID_INVITE = 0x0b14;
+const OP_RAID_RESPONSE = 0x0b15;
+const OP_RAID_INVITE_NAME = 0x0b18;
 
 const OP_CHAT_NORMAL = 0x1101;
 const OP_CHAT_WHISPER = 0x1102;
 const OP_CHAT_PARTY = 0x1103;
 const OP_CHAT_GUILD = 0x1104;
 const OP_CHAT_PARTY_ALT = 0x1105;
+const OP_CHAT_ERROR = 0x1106;
 const OP_CHAT_SYSTEM = 0x1108;
 const OP_CHAT_ZONE = 0x1111;
 const OP_CHAT_ALLIANCE = 0x1112;
@@ -430,10 +500,21 @@ export class ShaiyaNetworkClient {
   private heartbeatTimer: number | null = null;
   private moveSuppressedUntil = 0;
   private remotePlayers = new Map<number, PlayerNetState>();
+  private serverNpcs = new Map<number, { objectId: number; npcType: number; npcTypeId: number; x: number; z: number }>();
+  private charListSyncTimer: number | null = null;
   private shapeAsked = new Set<number>();
+  private learnedSkills: Array<{ skillId: number; level: number; slot: number; cooldownSec: number }> = [];
   private zoneEntered = false;
+  private zoneEnterConfirmed = false;
+  private zoneEnterGen = 0;
+  private rxSinceZoneEnter = 0;
+  private probeAckReceived = false;
+  private lastMoveSentAt = 0;
+  private lastMovePayloadPos: { x: number; y: number; z: number; dir: number } | null = null;
   private activeExpStart = 0;
   private activeExpCur = 0;
+  private lastOutgoingDuel: { targetCharId: number; targetName: string; sentAt: number } | null = null;
+  private lastOutgoingParty: { targetCharId: number; targetName: string; isAlliance: boolean; sentAt: number } | null = null;
 
   constructor(events?: ShaiyaClientEvents) {
     if (events) this.events = events;
@@ -464,15 +545,79 @@ export class ShaiyaNetworkClient {
     return this.session;
   }
 
+  getActiveCharId(): string | null {
+    return this.activeCharIdNum > 0 ? `srv-${this.activeCharIdNum}` : null;
+  }
+
+  getActiveCharNumId(): number {
+    return this.activeCharIdNum;
+  }
+
+  getActiveMapId(): number {
+    return this.activeMapIdNum;
+  }
+
+  resolveServerNpcObjectId(npcType = 2, npcTypeId?: number, nearX?: number, nearZ?: number): number {
+    let bestId = 0;
+    let bestDist = Number.POSITIVE_INFINITY;
+    const hasCoords = typeof nearX === 'number' && typeof nearZ === 'number';
+    for (const npc of this.serverNpcs.values()) {
+      if (npc.npcType !== npcType) continue;
+      if (typeof npcTypeId === 'number' && npcTypeId > 0 && npc.npcTypeId !== npcTypeId) continue;
+      if (!hasCoords) return npc.objectId;
+      const dist = Math.hypot(npc.x - nearX!, npc.z - nearZ!);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestId = npc.objectId;
+      }
+    }
+    if (bestId > 0) return bestId;
+    if (hasCoords) {
+      for (const npc of this.serverNpcs.values()) {
+        if (npc.npcType !== npcType) continue;
+        const dist = Math.hypot(npc.x - nearX!, npc.z - nearZ!);
+        if (dist <= 32 && dist < bestDist) {
+          bestDist = dist;
+          bestId = npc.objectId;
+        }
+      }
+    }
+    return bestId;
+  }
+
   suppressMoveFor(ms: number): void {
     this.moveSuppressedUntil = Math.max(this.moveSuppressedUntil, Date.now() + ms);
   }
 
   private startHeartbeat(): void {
     this.stopHeartbeat();
+    // Send initial transport keepalive 0x0003 right away (matches WorldClient tickLoop) and repeat every 60s
+    if (this.isOnline) {
+      void this.sendPacket('game', OP_HEARTBEAT, new Uint8Array(0), true).catch(() => {});
+    }
     this.heartbeatTimer = window.setInterval(() => {
       if (!this.isOnline) return;
       void this.sendPacket('game', OP_HEARTBEAT, new Uint8Array(0), true).catch(() => {});
+      // Idle 0x0501 keepalive only once zone state 4 is entered and not channeling town recall
+      const now = Date.now();
+      if (
+        this.worldPhase === 'in_world' &&
+        this.zoneEntered &&
+        now >= this.moveSuppressedUntil &&
+        this.lastMovePayloadPos &&
+        now - this.lastMoveSentAt >= 45000
+      ) {
+        const p = this.lastMovePayloadPos;
+        const idleMove = new PacketWriter()
+          .u8(0)
+          .u16(p.dir)
+          .f32(p.x)
+          .f32(p.y)
+          .f32(p.z)
+          .toUint8Array();
+        this.lastMoveSentAt = now;
+        void this.sendPacket('game', OP_PLAYER_MOVE, idleMove, true).catch(() => {});
+      }
     }, 60000);
   }
 
@@ -635,6 +780,9 @@ export class ShaiyaNetworkClient {
     logNet(`RX:${channel}`, `op=0x${opcode.toString(16).toUpperCase()} len=${payload.length}`);
 
     if (channel === 'game') {
+      if (this.zoneEntered && !this.zoneEnterConfirmed) {
+        this.rxSinceZoneEnter++;
+      }
       this.handleGameAsyncPacket(opcode, payload);
     }
 
@@ -708,19 +856,51 @@ export class ShaiyaNetworkClient {
       return;
     }
 
-    if (!this.nativeGameManaged && opcode === OP_CHAR_RETURN_SELECT) {
-      if (payload.length === 16 && this.worldPhase !== 'in_world' && this.worldPhase !== 'returning_to_select') {
-        this.gameXorDec = new ShaiyaXorCipher(payload.subarray(0, 16));
-        this.gameRxUseXor = true;
-        this.gameDec = this.gameXorDec;
-        logNet('CRYPTO:game', 'RX switched to 4096B XOR on 0x0107(16B seed)');
+    if (opcode === OP_CHAR_RETURN_SELECT) {
+      if (!this.nativeGameManaged) {
+        if (payload.length === 16 && this.worldPhase !== 'in_world' && this.worldPhase !== 'returning_to_select') {
+          this.gameXorDec = new ShaiyaXorCipher(payload.subarray(0, 16));
+          this.gameRxUseXor = true;
+          this.gameDec = this.gameXorDec;
+          logNet('CRYPTO:game', 'RX switched to 4096B XOR on 0x0107(16B seed)');
+          return;
+        }
+        this.gameRxUseXor = false;
+        if (this.gameAesDec) {
+          this.gameDec = this.gameAesDec;
+        }
+        logNet('CRYPTO:game', 'RX returned to continuous AES-CTR on 0x0107');
+      }
+
+      if (this.worldPhase === 'in_world') {
+        const failedReturn = payload.length >= 1 && payload.length !== 16 && payload[0] !== 0;
+        if (!failedReturn) {
+          logNet('GAME', 'Server returned character to select via 0x0107 while in world');
+          this.zoneEnterGen++;
+          this.zoneEntered = false;
+          this.zoneEnterConfirmed = false;
+          this.moveSuppressedUntil = 0;
+          this.learnedSkills = [];
+          this.lastMovePayloadPos = null;
+          this.activeCharIdNum = 0;
+          this.activeCharName = '';
+          this.clearRemotePlayers();
+          this.clearServerNpcs();
+          this.worldPhase = 'char_select';
+          this.charListBuffer = [];
+          if (this.session) {
+            this.session.characters = [];
+          }
+          if (this.charListSyncTimer !== null) {
+            window.clearTimeout(this.charListSyncTimer);
+          }
+          this.charListSyncTimer = window.setTimeout(() => {
+            this.charListSyncTimer = null;
+            this.events.onReturnToCharSelect?.('death_ultimate', [...this.charListBuffer]);
+          }, 550);
+        }
         return;
       }
-      this.gameRxUseXor = false;
-      if (this.gameAesDec) {
-        this.gameDec = this.gameAesDec;
-      }
-      logNet('CRYPTO:game', 'RX returned to continuous AES-CTR on 0x0107');
     }
 
     const r = new PacketReader(payload);
@@ -738,9 +918,25 @@ export class ShaiyaNetworkClient {
 
     if (opcode === OP_CHAR_LIST) {
       const parsed = this.parseCharacterListPayload(payload);
-      for (const ch of parsed) {
-        logNet('GAME', `Char synced 0x0101: slot=${ch.slot} id=${ch.serverCharId} name=${ch.name} lv=${ch.level}`);
-        this.upsertServerCharacter(ch);
+      if (parsed.length > 0) {
+        for (const ch of parsed) {
+          logNet('GAME', `Char synced 0x0101: slot=${ch.slot} id=${ch.serverCharId} name=${ch.name} lv=${ch.level}`);
+          this.upsertServerCharacter(ch);
+        }
+      } else if (payload.length >= 5) {
+        const slot = payload[0];
+        const charId = (payload[1] | (payload[2] << 8) | (payload[3] << 16) | (payload[4] << 24)) >>> 0;
+        const before = this.charListBuffer.length;
+        this.charListBuffer = this.charListBuffer.filter(
+          (c) => c.slot !== slot && !(charId > 0 && c.serverCharId === charId)
+        );
+        if (this.charListBuffer.length !== before) {
+          logNet('GAME', `Cleared empty/deleted char slot=${slot} id=${charId} from 0x0101`);
+          if (this.session) {
+            this.session.characters = [...this.charListBuffer];
+          }
+          this.events.onCharactersSync?.([...this.charListBuffer]);
+        }
       }
       return;
     }
@@ -823,15 +1019,57 @@ export class ShaiyaNetworkClient {
       return;
     }
 
-    // 0x0205 Item Gain
-    if (opcode === OP_ITEM_GAIN && payload.length >= 13) {
+    // 0x0108 Learned Skills {count u8, count * [skillId u16, level u8, b2 u8, cooldownSec u32]}
+    if (opcode === OP_CHAR_SKILLS && payload.length >= 1) {
+      const count = r.u8();
+      const parsed: Array<{ skillId: number; level: number; slot: number; cooldownSec: number }> = [];
+      for (let i = 0; i < count && r.remaining >= 8; i++) {
+        const skillId = r.u16();
+        const level = r.u8();
+        r.u8(); // server b2
+        const cooldownSec = r.u32();
+        parsed.push({ skillId, level, slot: i, cooldownSec });
+      }
+      this.learnedSkills = parsed;
+      logNet('GAME', `0x0108 learned skills synced: count=${parsed.length}`);
+      return;
+    }
+
+    // 0x0209 Skill Learn/Upgrade Ack {res u8, serverSlot u8, skillId u16, level u8}
+    if (opcode === OP_SKILL_UPGRADE && payload.length >= 5) {
+      const res = r.u8();
+      r.u8(); // serverSlot
+      const skillId = r.u16();
+      const level = r.u8();
+      if (res === 0 && skillId > 0) {
+        const existingIdx = this.learnedSkills.findIndex((s) => s.skillId === skillId);
+        if (existingIdx >= 0) {
+          this.learnedSkills[existingIdx] = { ...this.learnedSkills[existingIdx], level };
+        } else {
+          this.learnedSkills.push({
+            skillId,
+            level,
+            slot: this.learnedSkills.length,
+            cooldownSec: 0,
+          });
+        }
+        logNet('GAME', `0x0209 learned skillId=${skillId} lv=${level} slot=${existingIdx >= 0 ? existingIdx : this.learnedSkills.length - 1}`);
+      }
+      return;
+    }
+
+    // 0x0205 Item Gain: {bag u8, slot u8, type u8, typeId u8, count u8, quality u16, gems[6], craftName[21]}
+    if (opcode === OP_ITEM_GAIN && payload.length >= 5) {
       const bag = r.u8();
       const slot = r.u8();
       const type = r.u8();
       const typeId = r.u8();
-      const quality = r.u16();
-      const gems = [r.u8(), r.u8(), r.u8(), r.u8(), r.u8(), r.u8()];
       const count = r.u8();
+      const quality = r.remaining >= 2 ? r.u16() : 0;
+      const gems =
+        r.remaining >= 6
+          ? [r.u8(), r.u8(), r.u8(), r.u8(), r.u8(), r.u8()]
+          : [0, 0, 0, 0, 0, 0];
       const craftName = r.remaining >= 21 ? r.fixedString(21).trim() : '';
       if (type > 0 && typeId > 0) {
         const item = parseServerItemToInventory(bag, slot, type, typeId, count, quality, gems, craftName);
@@ -840,8 +1078,56 @@ export class ShaiyaNetworkClient {
       return;
     }
 
-    // 0x020B Map Teleport
+    // 0x020A Portal error ack {portalIdx u8, code u8}
+    if (opcode === OP_PORTAL_USE && payload.length >= 2) {
+      const portalIdx = r.u8();
+      const errCode = r.u8();
+      logNet('GAME', `0x020A portal response portalIdx=${portalIdx} code=${errCode}`);
+      this.moveSuppressedUntil = 0;
+      this.events.onPortalError?.(portalIdx, errCode);
+      return;
+    }
+
+    // 0x020C GateKeeper ack {ok u8, goldRemaining u32}
+    if (opcode === OP_GATEKEEPER_TELEPORT && payload.length >= 1) {
+      const ok = r.u8() === 1;
+      const goldRemaining = r.remaining >= 4 ? r.u32() : undefined;
+      logNet('GAME', `0x020C gatekeeper ack ok=${ok} gold=${goldRemaining ?? 'n/a'}`);
+      if (typeof goldRemaining === 'number') {
+        this.events.onStatsSync?.({ gold: goldRemaining });
+      }
+      if (!ok) {
+        this.moveSuppressedUntil = 0;
+      }
+      this.events.onGateKeeperResult?.(ok, goldRemaining);
+      return;
+    }
+
+    // 0x0E01 NPC Enter {id u32, npcType u8, npcTypeId u16, x f32, y f32, z f32, dir u16?}
+    if (opcode === OP_NPC_ENTER && payload.length >= 19) {
+      const objectId = r.u32();
+      const npcType = r.u8();
+      const npcTypeId = r.u16();
+      const rawX = r.f32();
+      r.f32(); // y
+      const rawZ = r.f32();
+      if (Number.isFinite(rawX) && Number.isFinite(rawZ)) {
+        const centered = serverCoordsToCentered(this.activeMapIdNum, rawX, rawZ);
+        this.serverNpcs.set(objectId, { objectId, npcType, npcTypeId, x: centered.x, z: centered.z });
+      }
+      return;
+    }
+
+    // 0x0E02 NPC Leave {id u32}
+    if (opcode === OP_NPC_LEAVE && payload.length >= 4) {
+      const objectId = r.u32();
+      this.serverNpcs.delete(objectId);
+      return;
+    }
+
+    // 0x020B Map Teleport / Anti-speedhack correction
     if (opcode === OP_MAP_TELEPORT && payload.length >= 13) {
+      let targetObjId = 0;
       let mapId = 1;
       let x = 0;
       let y = 0;
@@ -857,25 +1143,28 @@ export class ShaiyaNetworkClient {
         y = r.f32();
         z = r.f32();
       } else if (payload.length >= 18) {
-        r.skip(payload.length - 14);
+        targetObjId = r.u32();
+        if (payload.length > 18) r.skip(payload.length - 18);
         mapId = r.u16();
         x = r.f32();
         y = r.f32();
         z = r.f32();
       }
+      if (targetObjId > 0 && this.activeCharIdNum > 0 && targetObjId !== this.activeCharIdNum) {
+        logNet('GAME', `Ignoring 0x020B for other object id=${targetObjId} (mine=${this.activeCharIdNum})`);
+        return;
+      }
       if (Number.isFinite(x) && Number.isFinite(z)) {
         const mapChanged = mapId !== this.activeMapIdNum;
         this.activeMapIdNum = mapId;
+        this.suppressMoveFor(mapChanged ? 4500 : 1200);
         if (mapChanged) {
           this.clearRemotePlayers();
-          this.zoneEntered = false;
-          window.setTimeout(() => {
-            if (this.isOnline && this.worldPhase === 'in_world') {
-              this.sendZoneEnter();
-            }
-          }, 1200);
+          this.clearServerNpcs();
+          this.scheduleZoneReenter(mapId);
         }
         const centered = serverCoordsToCentered(mapId, x, z);
+        logNet('GAME', `0x020B teleport applied map=${mapId} (changed=${mapChanged}) srv=(${x.toFixed(1)},${z.toFixed(1)})`);
         this.events.onMapChange?.({ mapId, x: centered.x, y, z: centered.z });
       }
       return;
@@ -889,9 +1178,13 @@ export class ShaiyaNetworkClient {
       const rawX = r.f32();
       const y = r.f32();
       const rawZ = r.f32();
+      if (id === this.activeCharIdNum) {
+        this.probeAckReceived = true;
+        this.zoneEnterConfirmed = true;
+      }
       if (Number.isFinite(rawX) && Number.isFinite(rawZ) && Math.abs(rawX) < 5000 && Math.abs(rawZ) < 5000) {
         const centered = serverCoordsToCentered(this.activeMapIdNum, rawX, rawZ);
-        const yaw = (dir / 500) * Math.PI * 2;
+        const yaw = ((dir % 360) / 360) * Math.PI * 2;
         if (id === this.activeCharIdNum) {
           this.events.onPlayerSpawn?.({ x: centered.x, y, z: centered.z, yaw });
         } else {
@@ -905,7 +1198,9 @@ export class ShaiyaNetworkClient {
     // 0x0202 Zone Leave: {id u32}
     if (opcode === OP_ZONE_LEAVE && payload.length >= 4) {
       const goneId = r.u32();
-      if (goneId !== this.activeCharIdNum) {
+      if (goneId === this.activeCharIdNum) {
+        this.probeAckReceived = true;
+      } else {
         this.shapeAsked.delete(goneId);
         if (this.remotePlayers.delete(goneId)) {
           this.emitRemotePlayers();
@@ -918,7 +1213,11 @@ export class ShaiyaNetworkClient {
     if (opcode === OP_PLAYER_SPAWN) {
       if (payload.length >= 20) {
         const id = r.u32();
-        if (id === this.activeCharIdNum) return;
+        if (id === this.activeCharIdNum) {
+          this.probeAckReceived = true;
+          this.zoneEnterConfirmed = true;
+          return;
+        }
         const family = payload[7] ?? 0;
         const job = payload[11] ?? 0;
         const sex = payload[12] ?? 0;
@@ -947,7 +1246,7 @@ export class ShaiyaNetworkClient {
           name,
           faction: opt.faction,
           className: opt.className,
-          level: existing?.level ?? 15,
+          level: existing?.level ?? 0,
           prefix: opt.resolvedPrefix,
           mapId: this.activeMapIdNum,
           x: existing?.x ?? 0,
@@ -990,7 +1289,11 @@ export class ShaiyaNetworkClient {
     // 0x0501 Incoming remote player movement {id u32, motion u8, dir u16, x f32, y f32, z f32}
     if (opcode === OP_PLAYER_MOVE && payload.length >= 19) {
       const id = r.u32();
-      if (id === this.activeCharIdNum) return;
+      if (id === this.activeCharIdNum) {
+        this.probeAckReceived = true;
+        this.zoneEnterConfirmed = true;
+        return;
+      }
       const motion = r.u8();
       const dir = r.u16();
       const rawX = r.f32();
@@ -998,7 +1301,7 @@ export class ShaiyaNetworkClient {
       const rawZ = r.f32();
       if (Number.isFinite(rawX) && Number.isFinite(rawZ) && Math.abs(rawX) < 5000 && Math.abs(rawZ) < 5000) {
         const centered = serverCoordsToCentered(this.activeMapIdNum, rawX, rawZ);
-        const yaw = (dir / 500) * Math.PI * 2;
+        const yaw = ((dir % 360) / 360) * Math.PI * 2;
         const anim: PlayerNetState['anim'] = motion === 0 ? 'IDLE' : 'RUN_';
         this.upsertRemotePosition(id, centered.x, y, centered.z, yaw, anim);
         if (!this.shapeAsked.has(id)) {
@@ -1118,8 +1421,8 @@ export class ShaiyaNetworkClient {
       return;
     }
 
-    // Damage RX: 0x0503 / 0x0605
-    if (opcode === OP_PLAYER_ATTACK && payload.length >= 15) {
+    // Damage RX: 0x0502 / 0x0503 / 0x0605 / 0x0511 / 0x0517
+    if ((opcode === OP_PLAYER_ATTACK || opcode === OP_PLAYER_ATTACK_PVP) && payload.length >= 15) {
       const atkType = r.u8();
       const attackerId = r.u32();
       const targetId = r.u32();
@@ -1127,9 +1430,66 @@ export class ShaiyaNetworkClient {
       const dmgSp = r.u16();
       const dmgMp = r.u16();
       void atkType;
-      if (targetId === this.activeCharIdNum && attackerId !== this.activeCharIdNum) {
+      if (targetId === this.activeCharIdNum && attackerId !== this.activeCharIdNum && dmgHp + dmgMp + dmgSp > 0) {
+        if (this.lastOutgoingDuel && this.lastOutgoingDuel.targetCharId === attackerId) {
+          this.events.onDuelState?.({
+            status: 'active',
+            opponentCharId: attackerId,
+            opponentId: `srv-${attackerId}`,
+            opponentName: this.remotePlayers.get(attackerId)?.name ?? this.lastOutgoingDuel.targetName,
+          });
+        }
         this.events.onPlayerDamage?.(dmgHp, dmgMp, dmgSp);
+      } else if (dmgHp > 0 && this.remotePlayers.has(targetId)) {
+        const rp = this.remotePlayers.get(targetId)!;
+        const nextHp = Math.max(0, rp.hp - dmgHp);
+        this.remotePlayers.set(targetId, {
+          ...rp,
+          hp: nextHp,
+          dead: nextHp <= 0,
+        });
+        this.emitRemotePlayers();
       }
+      return;
+    }
+
+    if ((opcode === OP_PLAYER_SKILL || opcode === OP_PLAYER_SKILL_MOB) && payload.length >= 18) {
+      const targetKind = r.u8();
+      const attackerId = r.u32();
+      const targetId = r.u32();
+      r.u16(); // skillId
+      r.u8(); // skillLv
+      const dmgHp = r.u16();
+      const dmgSp = r.u16();
+      const dmgMp = r.u16();
+      const toggle = r.remaining >= 1 ? r.u8() : 1;
+      if (targetKind !== 0x0b && toggle === 1 && dmgHp > 0) {
+        if (targetId === this.activeCharIdNum && attackerId !== this.activeCharIdNum) {
+          if (this.lastOutgoingDuel && this.lastOutgoingDuel.targetCharId === attackerId) {
+            this.events.onDuelState?.({
+              status: 'active',
+              opponentCharId: attackerId,
+              opponentId: `srv-${attackerId}`,
+              opponentName: this.remotePlayers.get(attackerId)?.name ?? this.lastOutgoingDuel.targetName,
+            });
+          }
+          this.events.onPlayerDamage?.(dmgHp, dmgMp, dmgSp);
+        } else if (this.remotePlayers.has(targetId)) {
+          const rp = this.remotePlayers.get(targetId)!;
+          const nextHp = Math.max(0, rp.hp - dmgHp);
+          this.remotePlayers.set(targetId, {
+            ...rp,
+            hp: nextHp,
+            dead: nextHp <= 0,
+          });
+          this.emitRemotePlayers();
+        }
+      }
+      return;
+    }
+
+    if (opcode === OP_SKILL_REJECT) {
+      logNet('SKILL', '0x0527 skill rechazada por ps_game (estado/alcance/montura)');
       return;
     }
 
@@ -1148,18 +1508,23 @@ export class ShaiyaNetworkClient {
       return;
     }
 
-    // 0x0504 Player Death
+    // 0x0504 Player Death {objectId u32, killerType u8, killerId u32}
     if (opcode === OP_PLAYER_DEATH) {
       const deadObjId = r.remaining >= 4 ? r.u32() : this.activeCharIdNum;
+      if (r.remaining >= 1) r.u8(); // killerType
       const killerId = r.remaining >= 4 ? r.u32() : undefined;
       if (deadObjId === this.activeCharIdNum || deadObjId === 0) {
         this.events.onPlayerDeath?.(killerId);
+      } else if (this.remotePlayers.has(deadObjId)) {
+        const rp = this.remotePlayers.get(deadObjId)!;
+        this.remotePlayers.set(deadObjId, { ...rp, hp: 0, dead: true, anim: 'DIE_' });
+        this.emitRemotePlayers();
       }
       return;
     }
 
-    // 0x0505 Current HP/MP/SP (12B) or Player Revive (charId + 3D coords)
-    if (opcode === OP_PLAYER_REVIVE && payload.length >= 4) {
+    // 0x0505 Recover {id u32, hp u32, mp u32, sp u32} (16B) or {hp u32, mp u32, sp u32} (12B)
+    if (opcode === OP_PLAYER_REVIVE && payload.length >= 12) {
       if (payload.length === 12) {
         const hp = r.u32();
         const mp = r.u32();
@@ -1168,6 +1533,24 @@ export class ShaiyaNetworkClient {
         return;
       }
       const charId = r.u32();
+      if (payload.length === 16) {
+        const hp = r.u32();
+        const mp = r.u32();
+        const sp = r.u32();
+        if (charId === this.activeCharIdNum) {
+          this.events.onStatsSync?.({ hp, mp, sp });
+          if (hp > 0) this.events.onPlayerRevive?.(undefined);
+        } else if (this.remotePlayers.has(charId)) {
+          const rp = this.remotePlayers.get(charId)!;
+          this.remotePlayers.set(charId, {
+            ...rp,
+            hp,
+            dead: hp <= 0,
+          });
+          this.emitRemotePlayers();
+        }
+        return;
+      }
       if (charId === this.activeCharIdNum) {
         let pos: { x: number; y: number; z: number } | undefined;
         if (r.remaining >= 12) {
@@ -1279,6 +1662,217 @@ export class ShaiyaNetworkClient {
       return;
     }
 
+    // Duel packets (0x021C..0x0220)
+    if (opcode === OP_DUEL_INVITE && payload.length >= 4) {
+      const fromCharId = r.u32();
+      if (fromCharId > 0 && fromCharId !== this.activeCharIdNum) {
+        const rp = this.remotePlayers.get(fromCharId);
+        this.events.onDuelInvite?.({
+          fromCharId,
+          fromId: `srv-${fromCharId}`,
+          fromName: rp?.name || `#${fromCharId}`,
+          fromFaction: rp?.faction ?? (this.factionState ?? 'luz'),
+          fromLevel: rp?.level ?? 0,
+          fromClass: rp?.className ?? 'Luchador',
+        });
+      }
+      return;
+    }
+
+    if (opcode === OP_DUEL_RESPONSE) {
+      const code = payload.length >= 1 ? r.u8() : 0;
+      const oppCharId = this.lastOutgoingDuel?.targetCharId;
+      const oppName =
+        (oppCharId ? this.remotePlayers.get(oppCharId)?.name : undefined) ??
+        this.lastOutgoingDuel?.targetName;
+      logNet('DUEL', `RX 0x021E len=${payload.length} code=${code}`);
+      if (code === 0) {
+        this.events.onDuelState?.({
+          status: 'active',
+          opponentCharId: oppCharId,
+          opponentId: oppCharId ? `srv-${oppCharId}` : undefined,
+          opponentName: oppName,
+          code,
+        });
+      } else {
+        this.lastOutgoingDuel = null;
+        this.events.onDuelState?.({
+          status: 'declined',
+          opponentCharId: oppCharId,
+          opponentId: oppCharId ? `srv-${oppCharId}` : undefined,
+          opponentName: oppName,
+          code,
+        });
+      }
+      return;
+    }
+
+    if (opcode === OP_DUEL_START) {
+      logNet('DUEL', `RX 0x021F len=${payload.length}`);
+      const oppCharId = payload.length >= 4 ? r.u32() : this.lastOutgoingDuel?.targetCharId;
+      const resolvedOpp = oppCharId && oppCharId !== this.activeCharIdNum ? oppCharId : this.lastOutgoingDuel?.targetCharId;
+      this.events.onDuelState?.({
+        status: 'active',
+        opponentCharId: resolvedOpp,
+        opponentId: resolvedOpp ? `srv-${resolvedOpp}` : undefined,
+        opponentName: (resolvedOpp ? this.remotePlayers.get(resolvedOpp)?.name : undefined) ?? this.lastOutgoingDuel?.targetName,
+      });
+      return;
+    }
+
+    if (opcode === OP_DUEL_END || opcode === OP_DUEL_RESULT) {
+      logNet('DUEL', `RX 0x${opcode.toString(16).toUpperCase()} len=${payload.length}`);
+      this.lastOutgoingDuel = null;
+      this.events.onDuelState?.({ status: 'ended' });
+      return;
+    }
+
+    // Party & Alliance/Raid packets (0x0Bxx)
+    if (opcode === OP_PARTY_INVITE && payload.length >= 4) {
+      const fromCharId = r.u32();
+      if (fromCharId > 0 && fromCharId !== this.activeCharIdNum) {
+        const rp = this.remotePlayers.get(fromCharId);
+        this.events.onPartyInvite?.({
+          isAlliance: false,
+          fromCharId,
+          fromId: `srv-${fromCharId}`,
+          fromName: rp?.name || `#${fromCharId}`,
+          fromFaction: rp?.faction ?? (this.factionState ?? 'luz'),
+          fromLevel: rp?.level ?? 0,
+          fromClass: rp?.className ?? 'Luchador',
+        });
+      }
+      return;
+    }
+
+    if (opcode === OP_PARTY_INVITE_NAME && payload.length >= 2) {
+      const fromName = this.decodeLatin1OrUtf8(payload.subarray(0, Math.min(21, payload.length))).replace(/\0.*$/, '').trim();
+      const matched = this.findRemoteByName(fromName);
+      if (fromName) {
+        this.events.onPartyInvite?.({
+          isAlliance: false,
+          fromCharId: matched?.charId ?? 0,
+          fromId: matched?.player.id ?? `name-${fromName}`,
+          fromName: matched?.player.name ?? fromName,
+          fromFaction: matched?.player.faction ?? (this.factionState ?? 'luz'),
+          fromLevel: matched?.player.level ?? 0,
+          fromClass: matched?.player.className ?? 'Luchador',
+        });
+      }
+      return;
+    }
+
+    if (opcode === OP_RAID_INVITE && payload.length >= 4) {
+      const fromCharId = r.u32();
+      if (fromCharId > 0 && fromCharId !== this.activeCharIdNum) {
+        const rp = this.remotePlayers.get(fromCharId);
+        this.events.onPartyInvite?.({
+          isAlliance: true,
+          fromCharId,
+          fromId: `srv-${fromCharId}`,
+          fromName: rp?.name || `#${fromCharId}`,
+          fromFaction: rp?.faction ?? (this.factionState ?? 'luz'),
+          fromLevel: rp?.level ?? 0,
+          fromClass: rp?.className ?? 'Luchador',
+        });
+      }
+      return;
+    }
+
+    if (opcode === OP_RAID_INVITE_NAME && payload.length >= 2) {
+      const fromName = this.decodeLatin1OrUtf8(payload.subarray(0, Math.min(21, payload.length))).replace(/\0.*$/, '').trim();
+      const matched = this.findRemoteByName(fromName);
+      if (fromName) {
+        this.events.onPartyInvite?.({
+          isAlliance: true,
+          fromCharId: matched?.charId ?? 0,
+          fromId: matched?.player.id ?? `name-${fromName}`,
+          fromName: matched?.player.name ?? fromName,
+          fromFaction: matched?.player.faction ?? (this.factionState ?? 'luz'),
+          fromLevel: matched?.player.level ?? 0,
+          fromClass: matched?.player.className ?? 'Luchador',
+        });
+      }
+      return;
+    }
+
+    if (opcode === OP_PARTY_RESPONSE || opcode === OP_RAID_RESPONSE) {
+      const isAlliance = opcode === OP_RAID_RESPONSE;
+      const code = payload.length >= 1 ? r.u8() : 0;
+      logNet('PARTY', `RX 0x${opcode.toString(16).toUpperCase()} len=${payload.length} code=${code}`);
+      if (payload.length === 1 && code === 0 && this.lastOutgoingParty) {
+        this.events.onPartySync?.({
+          isAlliance: this.lastOutgoingParty.isAlliance || isAlliance,
+          event: 'declined',
+          actorCharId: this.lastOutgoingParty.targetCharId,
+          actorName: this.lastOutgoingParty.targetName,
+        });
+        this.lastOutgoingParty = null;
+      }
+      return;
+    }
+
+    if (opcode === OP_PARTY_LIST || opcode === OP_RAID_LIST) {
+      const isAlliance = opcode === OP_RAID_LIST;
+      logNet('PARTY', `RX 0x${opcode.toString(16).toUpperCase()} len=${payload.length}`);
+      this.events.onPartySync?.({
+        isAlliance,
+        event: 'joined',
+      });
+      return;
+    }
+
+    if (opcode === OP_PARTY_MEMBER_JOIN && payload.length >= 4) {
+      const charId = r.u32();
+      const rp = this.remotePlayers.get(charId);
+      const actorName =
+        rp?.name ??
+        (payload.length >= 25
+          ? this.decodeLatin1OrUtf8(payload.subarray(payload.length - 21)).replace(/\0.*$/, '').trim()
+          : '');
+      logNet('PARTY', `RX 0x0B04 member join charId=${charId} name=${actorName}`);
+      this.events.onPartySync?.({
+        isAlliance: false,
+        event: 'member_joined',
+        actorCharId: charId,
+        actorId: `srv-${charId}`,
+        actorName: actorName || `#${charId}`,
+      });
+      return;
+    }
+
+    if (opcode === OP_PARTY_LEAVE && payload.length >= 4) {
+      const charId = r.u32();
+      const rp = this.remotePlayers.get(charId);
+      logNet('PARTY', `RX 0x0B05 leave charId=${charId}`);
+      this.events.onPartySync?.({
+        isAlliance: false,
+        event: charId === this.activeCharIdNum ? 'left' : 'member_left',
+        actorCharId: charId,
+        actorId: `srv-${charId}`,
+        actorName: rp?.name,
+      });
+      return;
+    }
+
+    if (opcode === OP_PARTY_DISBAND) {
+      logNet('PARTY', `RX 0x0B06 len=${payload.length}`);
+      this.events.onPartySync?.({
+        isAlliance: false,
+        event: 'disbanded',
+      });
+      return;
+    }
+
+    // Chat RX (verified layouts against ps_game & WorldClient.java)
+    if (opcode === OP_CHAT_ERROR && payload.length >= 1) {
+      const errCode = r.u8();
+      if (errCode !== 0) {
+        this.events.onChat?.('sistema', 'No se pudo entregar el susurro (personaje desconectado o no encontrado).');
+      }
+      return;
+    }
+
     if (
       opcode === OP_CHAT_NORMAL ||
       opcode === OP_CHAT_WHISPER ||
@@ -1289,33 +1883,78 @@ export class ShaiyaNetworkClient {
       opcode === OP_CHAT_ZONE ||
       opcode === OP_CHAT_ALLIANCE
     ) {
-      if (r.remaining >= 2) {
-        let sender = '';
-        let msg = '';
-        if (opcode === OP_CHAT_SYSTEM) {
-          r.skip(Math.min(4, r.remaining));
-          msg = r.cString(220);
-          if (msg) this.events.onChat?.('sistema', msg);
-        } else {
-          sender = r.cString(24);
-          if (r.remaining >= 2) {
-            const len = r.u8();
-            msg = len > 0 && len <= r.remaining ? r.fixedString(len) : r.cString(220);
+      if (opcode === OP_CHAT_WHISPER && payload.length >= 22) {
+        const sender = this.decodeLatin1OrUtf8(r.slice(21)).replace(/\0.*$/, '').trim();
+        const len = r.u8();
+        const msg =
+          len > 0 && len <= r.remaining
+            ? this.decodeLatin1OrUtf8(r.slice(len)).replace(/\0.*$/, '')
+            : this.decodeLatin1OrUtf8(r.slice(r.remaining)).replace(/\0.*$/, '');
+        if (msg && sender.toLowerCase() !== this.activeCharName.toLowerCase()) {
+          if (this.events.onWhisper) {
+            this.events.onWhisper({ fromName: sender || 'Jugador', text: msg });
+          } else {
+            this.events.onChat?.('normal', `[Susurro] ${msg}`, sender || undefined);
           }
+        }
+        return;
+      }
+
+      if (opcode === OP_CHAT_SYSTEM || opcode === OP_CHAT_ZONE) {
+        if (payload.length >= 22) {
+          const sender = this.decodeLatin1OrUtf8(r.slice(21)).replace(/\0.*$/, '').trim();
+          const len = r.u8();
+          const msg =
+            len > 0 && len <= r.remaining
+              ? this.decodeLatin1OrUtf8(r.slice(len)).replace(/\0.*$/, '')
+              : this.decodeLatin1OrUtf8(r.slice(r.remaining)).replace(/\0.*$/, '');
           if (msg) {
-            const ch =
-              opcode === OP_CHAT_PARTY || opcode === OP_CHAT_PARTY_ALT || opcode === OP_CHAT_ALLIANCE
-                ? 'grupo'
-                : opcode === OP_CHAT_GUILD
-                  ? 'gremio'
-                  : opcode === OP_CHAT_ZONE
-                    ? 'sistema'
-                    : 'normal';
-            this.events.onChat?.(ch, msg, sender || undefined);
+            this.events.onChat?.('sistema', msg, sender || undefined);
           }
+        } else if (r.remaining >= 2) {
+          r.skip(Math.min(4, r.remaining));
+          const msg = this.decodeLatin1OrUtf8(r.slice(r.remaining)).replace(/\0.*$/, '').trim();
+          if (msg) this.events.onChat?.('sistema', msg);
+        }
+        return;
+      }
+
+      if (opcode === OP_CHAT_PARTY && payload.length >= 2) {
+        // 0x1103 is TP_CHAT_TRADE {len u8, msg} on ps_game
+        const len = r.u8();
+        const msg =
+          len > 0 && len <= r.remaining
+            ? this.decodeLatin1OrUtf8(r.slice(len)).replace(/\0.*$/, '')
+            : this.decodeLatin1OrUtf8(r.slice(r.remaining)).replace(/\0.*$/, '');
+        if (msg) this.events.onChat?.('normal', msg);
+        return;
+      }
+
+      // 0x1101 Normal, 0x1104 Guild, 0x1105 Party, 0x1112 Alliance: {senderId u32, len u8, msg[len]}
+      if (payload.length >= 5) {
+        const senderId = r.u32();
+        const len = r.u8();
+        const msg =
+          len > 0 && len <= r.remaining
+            ? this.decodeLatin1OrUtf8(r.slice(len)).replace(/\0.*$/, '')
+            : this.decodeLatin1OrUtf8(r.slice(r.remaining)).replace(/\0.*$/, '');
+        if (msg && senderId !== this.activeCharIdNum) {
+          const senderName =
+            this.remotePlayers.get(senderId)?.name ?? (senderId > 0 ? `#${senderId}` : undefined);
+          const ch =
+            opcode === OP_CHAT_PARTY_ALT || opcode === OP_CHAT_ALLIANCE
+              ? 'grupo'
+              : opcode === OP_CHAT_GUILD
+                ? 'gremio'
+                : 'normal';
+          this.events.onChat?.(ch, msg, senderName);
         }
       }
     }
+  }
+
+  private clearServerNpcs(): void {
+    this.serverNpcs.clear();
   }
 
   private clearRemotePlayers(): void {
@@ -1356,7 +1995,7 @@ export class ShaiyaNetworkClient {
         name: `#${id}`,
         faction: defaultOpt.faction,
         className: defaultOpt.className,
-        level: 15,
+        level: 0,
         prefix: defaultOpt.prefix,
         mapId: this.activeMapIdNum,
         x,
@@ -1405,8 +2044,101 @@ export class ShaiyaNetworkClient {
   sendZoneEnter(): void {
     if (!this.isOnline || this.zoneEntered) return;
     this.zoneEntered = true;
+    this.zoneEnterConfirmed = false;
+    this.rxSinceZoneEnter = 0;
+    this.probeAckReceived = false;
     void this.sendPacket('game', OP_ZONE_ENTER, new Uint8Array(0), true).catch(() => {});
     logNet('GAME', 'Sent 0x0201 zone enter to ps_game');
+  }
+
+  private scheduleZoneEnter(initialDelayMs = 2600): void {
+    const gen = ++this.zoneEnterGen;
+    const myId = this.activeCharIdNum;
+    const sleep = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
+    const isCancelled = () =>
+      !this.isOnline || this.worldPhase !== 'in_world' || gen !== this.zoneEnterGen;
+
+    void (async () => {
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        await sleep(attempt === 1 ? initialDelayMs : 1000);
+        if (isCancelled() || this.zoneEnterConfirmed) return;
+
+        // If traffic arrived after a prior 0x0201, ps_game is already in state 4;
+        // sending 0x0201 again in state 4 triggers closesocket.
+        if (attempt > 1 && (this.rxSinceZoneEnter > 0 || this.probeAckReceived)) {
+          this.zoneEnterConfirmed = true;
+          logNet('GAME', `Zone state 4 confirmed via rx=${this.rxSinceZoneEnter}; skipping 0x0201 retry`);
+          return;
+        }
+
+        this.zoneEntered = true;
+        this.rxSinceZoneEnter = 0;
+        this.probeAckReceived = false;
+        await this.sendPacket('game', OP_ZONE_ENTER, new Uint8Array(0), true).catch(() => {});
+        logNet('GAME', `Sent 0x0201 zone enter (attempt ${attempt})`);
+
+        if (!myId) return;
+        const probe = new PacketWriter().u32(myId).toUint8Array();
+        for (let i = 0; i < 10; i++) {
+          await sleep(400);
+          if (isCancelled() || this.zoneEnterConfirmed) return;
+          if (this.rxSinceZoneEnter >= 2 || this.probeAckReceived) {
+            this.zoneEnterConfirmed = true;
+            logNet('GAME', `Zone state 4 confirmed (rx=${this.rxSinceZoneEnter}, probe=${this.probeAckReceived})`);
+            return;
+          }
+          await this.sendPacket('game', OP_PLAYER_SPAWN, probe, true).catch(() => {});
+        }
+      }
+    })();
+  }
+
+  private scheduleZoneReenter(newMapId: number): void {
+    const gen = ++this.zoneEnterGen;
+    const myId = this.activeCharIdNum;
+    this.zoneEntered = false;
+    this.zoneEnterConfirmed = false;
+    this.probeAckReceived = false;
+    const sleep = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
+    const isCancelled = () =>
+      !this.isOnline || this.worldPhase !== 'in_world' || gen !== this.zoneEnterGen;
+
+    void (async () => {
+      await sleep(1200);
+      const probe = new PacketWriter().u32(myId).toUint8Array();
+      for (let attempt = 1; attempt <= 6; attempt++) {
+        if (isCancelled() || this.zoneEnterConfirmed) return;
+        this.probeAckReceived = false;
+        if (myId) {
+          await this.sendPacket('game', OP_PLAYER_SPAWN, probe, true).catch(() => {});
+          for (let i = 0; i < 12; i++) {
+            await sleep(100);
+            if (isCancelled()) return;
+            if (this.probeAckReceived) {
+              this.zoneEntered = true;
+              this.zoneEnterConfirmed = true;
+              this.moveSuppressedUntil = 0;
+              logNet('GAME', `Map ${newMapId} reenter confirmed via 0x0303 probe`);
+              return;
+            }
+          }
+        }
+        this.zoneEntered = true;
+        this.rxSinceZoneEnter = 0;
+        await this.sendPacket('game', OP_ZONE_ENTER, new Uint8Array(0), true).catch(() => {});
+        logNet('GAME', `Map ${newMapId}: probe unanswered (state 3) -> sent 0x0201 attempt ${attempt}`);
+        await sleep(1200);
+        if (this.rxSinceZoneEnter >= 2 || this.probeAckReceived) {
+          this.zoneEnterConfirmed = true;
+          this.moveSuppressedUntil = 0;
+          return;
+        }
+      }
+      if (!isCancelled()) {
+        this.zoneEntered = true;
+        this.moveSuppressedUntil = 0;
+      }
+    })();
   }
 
   private parseCharacterListPayload(payload: Uint8Array): SavedCharacter[] {
@@ -1434,37 +2166,45 @@ export class ShaiyaNetworkClient {
       const map = reader.u16();
       void hair; void face; void size;
 
-      if (reader.remaining >= 18 + 21) {
-        reader.skip(18);
-      }
-
-      const tail = reader.slice(reader.remaining);
       let charName = '';
-      const candidateOffsets = [34, 16, 17, 24, Math.max(0, tail.length - 21)];
-      for (const off of candidateOffsets) {
-        if (off >= 0 && off + 2 <= tail.length) {
-          const slice = tail.subarray(off, Math.min(tail.length, off + 21));
-          const zeroIdx = slice.indexOf(0);
-          const trimmed = zeroIdx >= 0 ? slice.subarray(0, zeroIdx) : slice;
-          if (trimmed.length >= 2 && trimmed.every((b) => b >= 32 && b <= 126)) {
-            charName = new TextDecoder().decode(trimmed).trim();
-            if (charName.length >= 2) break;
+      if (payload.length >= 99) {
+        if (payload[91] !== 0) {
+          // Deleted character slot: ignore
+          return null;
+        }
+        let end = 72;
+        while (end < 91 && payload[end] !== 0) end++;
+        charName = new TextDecoder('latin1').decode(payload.subarray(72, end)).trim();
+      } else {
+        if (reader.remaining >= 18 + 21) {
+          reader.skip(18);
+        }
+        const tail = reader.slice(reader.remaining);
+        const candidateOffsets = [34, 16, 17, 24, Math.max(0, tail.length - 21)];
+        for (const off of candidateOffsets) {
+          if (off >= 0 && off + 2 <= tail.length) {
+            const slice = tail.subarray(off, Math.min(tail.length, off + 21));
+            const zeroIdx = slice.indexOf(0);
+            const trimmed = zeroIdx >= 0 ? slice.subarray(0, zeroIdx) : slice;
+            if (trimmed.length >= 2 && trimmed.every((b) => b >= 32 && b <= 126)) {
+              charName = new TextDecoder().decode(trimmed).trim();
+              if (charName.length >= 2) break;
+            }
           }
         }
-      }
-
-      if (!charName) {
-        for (let off = Math.max(0, tail.length - 25); off < tail.length; off++) {
-          const b = tail[off];
-          if (b >= 33 && b <= 126) {
-            let end = off;
-            while (end < tail.length && tail[end] >= 32 && tail[end] <= 126) end++;
-            const cand = new TextDecoder().decode(tail.subarray(off, end)).trim();
-            if (cand.length >= 2 && cand.length <= 20) {
-              charName = cand;
-              break;
+        if (!charName) {
+          for (let off = Math.max(0, tail.length - 25); off < tail.length; off++) {
+            const b = tail[off];
+            if (b >= 33 && b <= 126) {
+              let end = off;
+              while (end < tail.length && tail[end] >= 32 && tail[end] <= 126) end++;
+              const cand = new TextDecoder().decode(tail.subarray(off, end)).trim();
+              if (cand.length >= 2 && cand.length <= 20) {
+                charName = cand;
+                break;
+              }
+              off = end;
             }
-            off = end;
           }
         }
       }
@@ -1562,9 +2302,9 @@ export class ShaiyaNetworkClient {
         key: hs.key,
         iv: hs.iv,
       });
-      await this.transport.disconnect('login');
 
       if (gameHs.status !== 0) {
+        await this.transport.disconnect('login');
         await this.transport.disconnect('game');
         throw new Error(`El servidor de juego rechazó la sesión (código ${gameHs.status}).`);
       }
@@ -1709,11 +2449,11 @@ export class ShaiyaNetworkClient {
     const gameHsPromise = this.waitForPacket('game', [OP_GAME_HANDSHAKE], 5500);
     await this.sendPacket('game', OP_GAME_HANDSHAKE, gameHsPayload, false);
     const gameHsResp = await gameHsPromise;
-    await this.transport.disconnect('login');
 
     const gr = new PacketReader(gameHsResp.payload);
     const gameStatus = gr.u8();
     if (gameStatus !== 0) {
+      await this.transport.disconnect('login');
       await this.transport.disconnect('game');
       throw new Error(`El servidor de juego rechazó la sesión (código ${gameStatus}).`);
     }
@@ -1904,6 +2644,15 @@ export class ShaiyaNetworkClient {
         return;
       }
       if (this.worldPhase === 'char_select') return;
+      this.zoneEnterGen++;
+      this.zoneEntered = false;
+      this.zoneEnterConfirmed = false;
+      this.moveSuppressedUntil = 0;
+      this.learnedSkills = [];
+      this.activeCharIdNum = 0;
+      this.activeCharName = '';
+      this.clearRemotePlayers();
+      this.clearServerNpcs();
       this.worldPhase = 'returning_to_select';
       try {
         // Send standard 0x0107 return-to-char-select and wait briefly for ack/char list.
@@ -1935,6 +2684,10 @@ export class ShaiyaNetworkClient {
   }
 
   async enterWorld(charId: string, serverCharId?: number): Promise<void> {
+    if (this.charListSyncTimer !== null) {
+      window.clearTimeout(this.charListSyncTimer);
+      this.charListSyncTimer = null;
+    }
     if (this.returnSelectPromise) {
       await this.returnSelectPromise;
     }
@@ -1964,11 +2717,24 @@ export class ShaiyaNetworkClient {
         this.activeMapIdNum = 1;
       }
       this.clearRemotePlayers();
+      this.clearServerNpcs();
+      this.learnedSkills = [];
+      this.zoneEnterGen++;
       this.zoneEntered = false;
+      this.zoneEnterConfirmed = false;
+      this.rxSinceZoneEnter = 0;
+      this.probeAckReceived = false;
       const payload = new PacketWriter().u32(numericId).toUint8Array();
-      const respPromise = this.waitForPacket('game', [OP_CHAR_SELECT, OP_CHAR_DETAILS], 7500);
+      const selectPromise = this.waitForPacket('game', [OP_CHAR_SELECT], 7500);
+      const detailsPromise = this.waitForPacket('game', [OP_CHAR_DETAILS], 7500);
       await this.sendPacket('game', OP_CHAR_SELECT, payload, true);
-      return respPromise;
+      const selectResp = await selectPromise;
+      const selectStatus = selectResp.payload.length > 0 ? selectResp.payload[0] : 0;
+      if (selectStatus !== 0) {
+        this.worldPhase = 'char_select';
+        throw new Error(`El servidor rechazó entrar con este personaje (código ${selectStatus}).`);
+      }
+      return detailsPromise;
     };
 
     let numericId = resolveNumericId();
@@ -1976,52 +2742,48 @@ export class ShaiyaNetworkClient {
       throw new Error('El personaje seleccionado no tiene un CharID válido del servidor.');
     }
 
-    let resp: { opcode: number; payload: Uint8Array };
     try {
-      resp = await sendSelectAndAwait(numericId);
+      await sendSelectAndAwait(numericId);
     } catch (firstErr) {
-      // If 0x0104 timed out (e.g. server still had stale world state after death), reconnect once and retry cleanly
-      if (this.lastCredentials) {
-        logNet('GAME', 'Timeout en 0x0104; reconectando sesión y reintentando entrada al mundo');
+      // If 0x0104/0x0105 failed because ps_game rejected selection, surface it; on timeout retry once cleanly
+      const isRejected = firstErr instanceof Error && firstErr.message.includes('rechazó entrar');
+      if (!isRejected && this.lastCredentials) {
+        logNet('GAME', 'Timeout esperando 0x0105; reconectando sesión y reintentando entrada al mundo');
         await this.reconnectToCharacterSelect();
         numericId = resolveNumericId();
         if (!numericId) {
           throw new Error('El personaje seleccionado no tiene un CharID válido del servidor.');
         }
-        resp = await sendSelectAndAwait(numericId);
+        await sendSelectAndAwait(numericId);
       } else {
         throw firstErr;
       }
     }
 
-    if (resp.opcode === OP_CHAR_SELECT) {
-      const status = resp.payload.length > 0 ? resp.payload[0] : 0;
-      if (status !== 0) {
-        this.worldPhase = 'char_select';
-        throw new Error(`El servidor rechazó entrar con este personaje (código ${status}).`);
-      }
-    }
+    // Brief settle window so 0x0106 inventory, 0x0108 skills, 0x010B XOR switch, 0x0521 stats arrive cleanly
+    await new Promise((r) => window.setTimeout(r, 450));
 
     this.worldPhase = 'in_world';
-    // Enter zone (0x0201) so ps_game registers state 4, broadcasts us, and sends nearby players (0x0201/0x0303/0x0501)
-    window.setTimeout(() => {
-      if (this.isOnline && this.worldPhase === 'in_world') {
-        this.sendZoneEnter();
-      }
-    }, 350);
-    // Request Itemmail on world entry
-    window.setTimeout(() => {
-      if (this.isOnline) this.requestItemMail().catch(() => {});
-    }, 900);
+    // Schedule 0x0201 ~2.6s after 0x0105 settle (total ~3s, matching WorldClient ENTER_DELAY_MS)
+    // and probe with 0x0303 {myId} before any retry so we never resend 0x0201 in state 4.
+    // Note: DO NOT send 0x2606 (S->C only) - ps_game pushes itemmail automatically during login burst.
+    this.scheduleZoneEnter(2550);
   }
 
   sendMove(x: number, y: number, z: number, yaw: number, mapId?: number): void {
-    if (typeof mapId === 'number') {
-      this.activeMapIdNum = mapId;
+    if (
+      !this.isOnline ||
+      this.worldPhase !== 'in_world' ||
+      !this.zoneEntered ||
+      Date.now() < this.moveSuppressedUntil ||
+      (typeof mapId === 'number' && mapId !== this.activeMapIdNum)
+    ) {
+      return;
     }
-    if (!this.isOnline || Date.now() < this.moveSuppressedUntil) return;
     const srv = centeredCoordsToServer(this.activeMapIdNum, x, z);
-    const dir = Math.round((((yaw % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) * (500 / (Math.PI * 2)));
+    const dir = Math.round((((yaw % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) * (360 / (Math.PI * 2))) % 360;
+    this.lastMoveSentAt = Date.now();
+    this.lastMovePayloadPos = { x: srv.x, y, z: srv.z, dir };
     const payload = new PacketWriter()
       .u8(1)
       .u16(dir)
@@ -2032,12 +2794,19 @@ export class ShaiyaNetworkClient {
     void this.sendPacket('game', OP_PLAYER_MOVE, payload, true).catch(() => {});
   }
 
-  sendAttackOrSkill(skillId: string, mobId: number | null, isBasic: boolean, sqlSkillId?: number): void {
-    if (!this.isOnline) return;
-    const targetId = mobId ?? this.activeCharIdNum;
+  sendAttackOrSkill(
+    skillId: string,
+    targetNumId: number | null,
+    isBasic: boolean,
+    sqlSkillId?: number,
+    targetType: 'mob' | 'player' = 'mob'
+  ): void {
+    if (!this.isOnline || this.worldPhase !== 'in_world' || !this.zoneEntered) return;
     if (isBasic) {
-      const payload = new PacketWriter().u32(targetId).toUint8Array();
-      void this.sendPacket('game', OP_PLAYER_ATTACK, payload, true).catch(() => {});
+      if (!targetNumId || targetNumId <= 0) return;
+      const op = targetType === 'player' ? OP_PLAYER_ATTACK_PVP : OP_PLAYER_ATTACK;
+      const payload = new PacketWriter().u32(targetNumId).toUint8Array();
+      void this.sendPacket('game', op, payload, true).catch(() => {});
       return;
     }
     // 192 = Town Recall -> use dedicated 0x0556 packet and lock movement 10.5s
@@ -2045,14 +2814,17 @@ export class ShaiyaNetworkClient {
       this.sendTownRecall();
       return;
     }
-    const skillNum =
-      typeof sqlSkillId === 'number' && sqlSkillId > 0
-        ? sqlSkillId
-        : skillId.split('').reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) & 0xffff, 1);
-    const op = mobId != null && mobId > 0 ? OP_PLAYER_SKILL_MOB : OP_PLAYER_SKILL;
+    if (typeof sqlSkillId !== 'number' || sqlSkillId <= 0) return;
+    const learned = this.learnedSkills.find((s) => s.skillId === sqlSkillId);
+    if (!learned) {
+      logNet('SKILL', `Skill sqlId=${sqlSkillId} (${skillId}) no está en la lista 0x0108 del personaje; omitiendo paquete.`);
+      return;
+    }
+    const targetId = targetNumId && targetNumId > 0 ? targetNumId : this.activeCharIdNum;
+    const op = targetType === 'mob' && targetNumId && targetNumId > 0 ? OP_PLAYER_SKILL_MOB : OP_PLAYER_SKILL;
+    // Exact ps_game format (5 bytes): {slot u8, targetId u32}
     const payload = new PacketWriter()
-      .u8(0)
-      .u16(skillNum)
+      .u8(learned.slot & 0xff)
       .u32(targetId)
       .toUint8Array();
     void this.sendPacket('game', op, payload, true).catch(() => {});
@@ -2064,16 +2836,22 @@ export class ShaiyaNetworkClient {
     void this.sendPacket('game', OP_TOWN_RECALL, new Uint8Array(0), true).catch(() => {});
   }
 
-  sendPortalUse(portalIdx: number): void {
-    if (!this.isOnline) return;
+  sendPortalUse(portalIdx: number): boolean {
+    if (!this.isOnline || this.worldPhase !== 'in_world' || !this.zoneEntered) return false;
+    this.suppressMoveFor(1800);
     const payload = new PacketWriter().u8(portalIdx & 0xff).toUint8Array();
     void this.sendPacket('game', OP_PORTAL_USE, payload, true).catch(() => {});
+    return true;
   }
 
-  sendGateKeeperTeleport(npcObjectId: number, origDestIdx: number): void {
-    if (!this.isOnline) return;
+  sendGateKeeperTeleport(npcObjectId: number, origDestIdx: number): boolean {
+    if (!this.isOnline || this.worldPhase !== 'in_world' || !this.zoneEntered || !npcObjectId) {
+      return false;
+    }
+    this.suppressMoveFor(1800);
     const payload = new PacketWriter().u32(npcObjectId).u8(origDestIdx & 0xff).toUint8Array();
     void this.sendPacket('game', OP_GATEKEEPER_TELEPORT, payload, true).catch(() => {});
+    return true;
   }
 
   sendMoveItem(srcBag: number, srcSlot: number, dstBag: number, dstSlot: number): void {
@@ -2155,13 +2933,20 @@ export class ShaiyaNetworkClient {
     void this.sendPacket('game', OP_SKILL_UPGRADE, payload, true).catch(() => {});
   }
 
-  sendUseQuickPotion(kind: 'hp' | 'mp'): void {
-    if (!this.isOnline) return;
+  sendUseItem(bag: number, slot: number): void {
+    if (!this.isOnline || this.worldPhase !== 'in_world' || !this.zoneEntered) return;
+    if (bag < 1 || bag > 5 || slot < 0 || slot > 23) return;
     const payload = new PacketWriter()
-      .u8(1)
-      .u8(kind === 'hp' ? 0 : 1)
+      .u8(bag)
+      .u8(slot)
       .toUint8Array();
-    void this.sendPacket('game', OP_PORTAL_USE, payload, true).catch(() => {});
+    void this.sendPacket('game', OP_PLAYER_USE_ITEM, payload, true).catch(() => {});
+  }
+
+  sendUseQuickPotion(_kind: 'hp' | 'mp', bag?: number, slot?: number): void {
+    if (typeof bag === 'number' && typeof slot === 'number') {
+      this.sendUseItem(bag, slot);
+    }
   }
 
   sendRebirthToTown(): void {
@@ -2176,7 +2961,8 @@ export class ShaiyaNetworkClient {
 
   async openItemMall(): Promise<void> {
     if (!this.isOnline) return;
-    await this.sendPacket('game', OP_MALL_LIST, new Uint8Array(0), true);
+    // 0x2601 is S->C only; 0x2605 queries mall points validly (0x2601 catalog is pushed on enter)
+    await this.sendPacket('game', OP_MALL_POINTS, new Uint8Array(0), true);
   }
 
   async buyMallProduct(code: string): Promise<{ points: number; count: number }> {
@@ -2232,8 +3018,8 @@ export class ShaiyaNetworkClient {
   }
 
   async requestItemMail(): Promise<void> {
-    if (!this.isOnline) return;
-    await this.sendPacket('game', OP_ITEMMAIL_LIST, new Uint8Array(0), true);
+    // 0x2606 is S->C only on ps_game (pushed automatically during world entry); sending C->S 0x2606 disconnects!
+    return;
   }
 
   async takeItemMail(slot: number): Promise<void> {
@@ -2456,15 +3242,132 @@ export class ShaiyaNetworkClient {
     void this.sendPacket('game', global ? OP_CMD_NOTICE : OP_CMD_GMNOTICE, w.toUint8Array(), true).catch(() => {});
   }
 
-  sendChat(channel: 'normal' | 'grupo' | 'gremio' | 'sistema', text: string): void {
+  private findRemoteByName(name: string): { charId: number; player: PlayerNetState } | null {
+    const target = name.trim().toLowerCase();
+    if (!target) return null;
+    for (const [charId, player] of this.remotePlayers.entries()) {
+      if (player.name.toLowerCase() === target) {
+        return { charId, player };
+      }
+    }
+    return null;
+  }
+
+  private encodeSingleByteText(text: string, maxLen: number): Uint8Array {
+    const trimmed = text.slice(0, maxLen);
+    const out = new Uint8Array(trimmed.length);
+    for (let i = 0; i < trimmed.length; i++) {
+      const code = trimmed.charCodeAt(i);
+      out[i] = code <= 0xff ? code : 0x3f;
+    }
+    return out;
+  }
+
+  private decodeLatin1OrUtf8(bytes: Uint8Array): string {
+    try {
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+      return new TextDecoder('latin1').decode(bytes);
+    }
+  }
+
+  sendWhisper(targetName: string, text: string): boolean {
+    if (!this.isOnline || this.worldPhase !== 'in_world') return false;
+    const cleanTarget = targetName.trim().slice(0, 20);
+    const cleanMsg = text.trim().slice(0, 127);
+    if (!cleanTarget || !cleanMsg) return false;
+    const msgBytes = this.encodeSingleByteText(cleanMsg, 127);
+    const payload = new PacketWriter()
+      .fixedString(cleanTarget, 21)
+      .u8(Math.min(255, msgBytes.length + 1))
+      .bytes(msgBytes)
+      .u8(0)
+      .toUint8Array();
+    void this.sendPacket('game', OP_CHAT_WHISPER, payload, true).catch(() => {});
+    return true;
+  }
+
+  sendPartyInvite(opts: { charId?: number; targetName?: string; isAlliance?: boolean }): boolean {
+    if (!this.isOnline || this.worldPhase !== 'in_world' || !this.zoneEntered) return false;
+    const isAlliance = Boolean(opts.isAlliance);
+    const charId = typeof opts.charId === 'number' && opts.charId > 0 ? opts.charId : 0;
+    const cleanName = (opts.targetName || '').trim().slice(0, 20);
+    if (charId > 0 && charId !== this.activeCharIdNum) {
+      this.lastOutgoingParty = {
+        targetCharId: charId,
+        targetName: cleanName || this.remotePlayers.get(charId)?.name || `#${charId}`,
+        isAlliance,
+        sentAt: Date.now(),
+      };
+      const op = isAlliance ? OP_RAID_INVITE : OP_PARTY_INVITE;
+      const payload = new PacketWriter().u32(charId).toUint8Array();
+      void this.sendPacket('game', op, payload, true).catch(() => {});
+      return true;
+    }
+    if (cleanName) {
+      this.lastOutgoingParty = {
+        targetCharId: 0,
+        targetName: cleanName,
+        isAlliance,
+        sentAt: Date.now(),
+      };
+      const op = isAlliance ? OP_RAID_INVITE_NAME : OP_PARTY_INVITE_NAME;
+      const payload = new PacketWriter().fixedString(cleanName, 21).toUint8Array();
+      void this.sendPacket('game', op, payload, true).catch(() => {});
+      return true;
+    }
+    return false;
+  }
+
+  respondPartyInvite(isAlliance: boolean, accept: boolean): boolean {
+    if (!this.isOnline || this.worldPhase !== 'in_world') return false;
+    const op = isAlliance ? OP_RAID_RESPONSE : OP_PARTY_RESPONSE;
+    const payload = new Uint8Array([accept ? 0 : 1]);
+    void this.sendPacket('game', op, payload, true).catch(() => {});
+    return true;
+  }
+
+  sendDuelInvite(targetCharId: number, targetName?: string): boolean {
+    if (
+      !this.isOnline ||
+      this.worldPhase !== 'in_world' ||
+      !this.zoneEntered ||
+      !targetCharId ||
+      targetCharId <= 0 ||
+      targetCharId === this.activeCharIdNum
+    ) {
+      return false;
+    }
+    this.lastOutgoingDuel = {
+      targetCharId,
+      targetName: targetName || this.remotePlayers.get(targetCharId)?.name || `#${targetCharId}`,
+      sentAt: Date.now(),
+    };
+    const payload = new PacketWriter().u32(targetCharId).toUint8Array();
+    void this.sendPacket('game', OP_DUEL_INVITE, payload, true).catch(() => {});
+    return true;
+  }
+
+  respondDuelInvite(accept: boolean): boolean {
+    if (!this.isOnline || this.worldPhase !== 'in_world') return false;
+    const payload = new Uint8Array([accept ? 0 : 1]);
+    void this.sendPacket('game', OP_DUEL_RESPONSE, payload, true).catch(() => {});
+    return true;
+  }
+
+  sendChat(channel: 'normal' | 'grupo' | 'gremio' | 'sistema' | 'alianza' | 'zona', text: string): void {
     if (!this.isOnline || !text.trim()) return;
     const op =
       channel === 'grupo'
         ? OP_CHAT_PARTY_ALT
-        : channel === 'gremio'
-          ? OP_CHAT_GUILD
-          : OP_CHAT_NORMAL;
-    const encoded = new TextEncoder().encode(text.slice(0, 128));
+        : channel === 'alianza'
+          ? OP_CHAT_ALLIANCE
+          : channel === 'gremio'
+            ? OP_CHAT_GUILD
+            : channel === 'zona'
+              ? OP_CHAT_ZONE
+              : OP_CHAT_NORMAL;
+    const encoded = this.encodeSingleByteText(text.trim(), 127);
     const payload = new PacketWriter()
       .u8(Math.min(255, encoded.length + 1))
       .bytes(encoded)
@@ -2475,13 +3378,25 @@ export class ShaiyaNetworkClient {
 
   async disconnect(): Promise<void> {
     this.suppressDisconnectNotice = true;
+    if (this.charListSyncTimer !== null) {
+      window.clearTimeout(this.charListSyncTimer);
+      this.charListSyncTimer = null;
+    }
+    this.zoneEnterGen++;
     this.isOnline = false;
     this.worldPhase = 'disconnected';
     this.zoneEntered = false;
+    this.zoneEnterConfirmed = false;
+    this.moveSuppressedUntil = 0;
+    this.learnedSkills = [];
+    this.lastMovePayloadPos = null;
     this.returnSelectPromise = null;
     this.lastCredentials = null;
     this.nativeGameManaged = false;
+    this.activeCharIdNum = 0;
+    this.activeCharName = '';
     this.clearRemotePlayers();
+    this.clearServerNpcs();
     this.stopHeartbeat();
     try {
       await this.transport.disconnect();

@@ -446,10 +446,10 @@ export class ShaiyaXorCipher {
   }
 
   process(body: Uint8Array): Uint8Array {
-    const frameLen = body.length + 2;
-    const out = new Uint8Array(body.length);
-    for (let i = 0; i < body.length; i++) {
-      out[i] = body[i] ^ this.table[(frameLen + i) & 0xfff];
+    const len = body.length;
+    const out = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      out[i] = body[i] ^ this.table[(len + i) & 0xfff];
     }
     return out;
   }

@@ -114,10 +114,10 @@ public class ShaiyaTcpPlugin extends Plugin {
 
         @Override
         public byte[] process(byte[] body) {
-            int frameLen = body.length + 2;
-            byte[] out = new byte[body.length];
-            for (int i = 0; i < body.length; i++) {
-                out[i] = (byte) (body[i] ^ table[(frameLen + i) & 0xFFF]);
+            int len = body.length;
+            byte[] out = new byte[len];
+            for (int i = 0; i < len; i++) {
+                out[i] = (byte) (body[i] ^ table[(len + i) & 0xFFF]);
             }
             return out;
         }

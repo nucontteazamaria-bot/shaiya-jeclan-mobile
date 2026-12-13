@@ -30,6 +30,7 @@ import {
   DuelEndSummary,
   IncomingDuelInvite,
   IncomingPartyInvite,
+  PartyMemberInfo,
   PartyState,
   PlayerNetState,
   ProjectedRemotePlayerTag,
@@ -653,15 +654,30 @@ export default function App() {
   const [wsRemotePlayers, setWsRemotePlayers] = useState<PlayerNetState[]>([]);
   const [srvRemotePlayers, setSrvRemotePlayers] = useState<PlayerNetState[]>([]);
   const remotePlayers = useMemo(() => {
-    const byName = new Map<string, PlayerNetState>();
+    const wsByName = new Map<string, PlayerNetState>();
     for (const rp of wsRemotePlayers) {
-      byName.set(rp.name.toLowerCase(), rp);
+      wsByName.set(rp.name.toLowerCase(), rp);
     }
+    const byName = new Map<string, PlayerNetState>();
     for (const sp of srvRemotePlayers) {
       if (sp.mapId !== activeMapId) continue;
       const key = sp.name.toLowerCase();
-      if (!byName.has(key)) {
+      const wsMatch = wsByName.get(key);
+      if (wsMatch && sp.level <= 0 && wsMatch.level > 0) {
+        byName.set(key, {
+          ...sp,
+          level: wsMatch.level,
+          hp: sp.hp === 1800 && wsMatch.hp > 0 ? wsMatch.hp : sp.hp,
+          maxHp: sp.maxHp === 1800 && wsMatch.maxHp > 0 ? wsMatch.maxHp : sp.maxHp,
+        });
+      } else {
         byName.set(key, sp);
+      }
+    }
+    for (const rp of wsRemotePlayers) {
+      const key = rp.name.toLowerCase();
+      if (!byName.has(key)) {
+        byName.set(key, rp);
       }
     }
     return Array.from(byName.values());
@@ -735,13 +751,18 @@ export default function App() {
   const stageRef = useRef<StartupStage>(stage);
   const activeMapIdRef = useRef<number>(activeMapId);
   const playerRef = useRef<PlayerStats>(player);
+  const playerFactionRef = useRef<FactionId>('luz');
+  const srvRemotePlayersRef = useRef<PlayerNetState[]>(srvRemotePlayers);
   const townRecallTimerRef = useRef<number | null>(null);
   const duelResultTimerRef = useRef<number | null>(null);
+  const pendingDuelTimerRef = useRef<number | null>(null);
+  const pendingPartyTimerRef = useRef<number | null>(null);
   const travelRef = useRef<(destMapId: number, x?: number, z?: number, label?: string) => void>(() => {});
   networkModeRef.current = networkMode;
   stageRef.current = stage;
   activeMapIdRef.current = activeMapId;
   playerRef.current = player;
+  srvRemotePlayersRef.current = srvRemotePlayers;
 
   useEffect(() => {
     try {
@@ -791,6 +812,7 @@ export default function App() {
     (liveAppearance.prefix.startsWith('de') || liveAppearance.prefix.startsWith('vi')
       ? 'furia'
       : 'luz');
+  playerFactionRef.current = playerFaction;
 
   useEffect(() => {
     if (!activeSavedChar) return;
@@ -1189,15 +1211,222 @@ export default function App() {
         sfx.playPotion();
         appendChat('sistema', formatUiText(langRef.current, 'msg.itemMailTaken', { slot }), '#fde047');
       },
-      onDisconnected: (reason) => {
-        if (networkModeRef.current === 'online') {
-          appendChat('sistema', `[Shaiya Net] Conexión online interrumpida: ${reason}. Comprueba que ps_game esté activo en el servidor.`, '#fca5a5');
-        } else {
-          networkModeRef.current = 'local';
-          setNetworkMode('local');
-          setSrvRemotePlayers([]);
-          appendChat('sistema', formatUiText(langRef.current, 'msg.netDisconnected', { reason }), '#fca5a5');
+      onWhisper: ({ fromName, text }) => {
+        sfx.playUiClick();
+        appendChat(
+          'normal',
+          `[${formatUiText(langRef.current, 'world.btnWhisper')}] ${text}`,
+          '#f472b6',
+          formatUiText(langRef.current, 'msg.whisperFrom', { name: fromName })
+        );
+      },
+      onDuelInvite: (inv) => {
+        sfx.playUiClick();
+        const expiresAt = Date.now() + 30_000;
+        setIncomingDuelInvite({
+          duelId: `srv-duel-${inv.fromCharId}`,
+          fromId: inv.fromId,
+          fromName: inv.fromName,
+          fromFaction: inv.fromFaction,
+          fromLevel: inv.fromLevel,
+          fromClass: inv.fromClass,
+          expiresAt,
+        });
+        appendChat(
+          'sistema',
+          inv.fromLevel > 0
+            ? formatUiText(langRef.current, 'msg.duelInvited', {
+                name: inv.fromName,
+                level: inv.fromLevel,
+                className: translateClassName(inv.fromClass, langRef.current),
+              })
+            : L(
+                `[Duelo] ¡${inv.fromName} te reta a un combate 1v1!`,
+                `[Duel] ${inv.fromName} challenges you to a 1v1 duel!`,
+                `[Duel] ${inv.fromName} te provoacă la un duel 1v1!`
+              ),
+          '#fde047'
+        );
+      },
+      onDuelState: (ev) => {
+        if (pendingDuelTimerRef.current) {
+          window.clearTimeout(pendingDuelTimerRef.current);
+          pendingDuelTimerRef.current = null;
         }
+        if (ev.status === 'active' || ev.status === 'accepted') {
+          setIncomingDuelInvite(null);
+          setPendingOutgoingDuelTarget((prev) => {
+            const oppId = ev.opponentId ?? prev?.targetId ?? '';
+            const oppName = ev.opponentName ?? prev?.targetName ?? 'Rival';
+            const mySrvId = shaiyaClient.getActiveCharId() ?? `srv-${playerRef.current.name}`;
+            if (oppId) {
+              setSelectedMobId(null);
+              setSelectedRemotePlayerId(oppId);
+              setActiveDuel({
+                duelId: `srv-duel-${oppId}`,
+                p1Id: mySrvId,
+                p1Name: playerRef.current.name,
+                p1Faction: playerFactionRef.current,
+                p2Id: oppId,
+                p2Name: oppName,
+                p2Faction: playerFactionRef.current,
+                mapId: activeMapIdRef.current,
+                status: 'active',
+                secondsLeft: 0,
+              });
+            }
+            return null;
+          });
+          sfx.playLevelUp();
+          appendChat(
+            'sistema',
+            L('⚔ ¡El duelo ha comenzado!', '⚔ The duel has begun!', '⚔ Duelul a început!'),
+            '#f87171'
+          );
+        } else if (ev.status === 'declined') {
+          setPendingOutgoingDuelTarget(null);
+          sfx.playError();
+          appendChat(
+            'sistema',
+            formatUiText(langRef.current, 'msg.duelDeclined', {
+              name: ev.opponentName || 'Rival',
+            }),
+            '#fca5a5'
+          );
+        } else if (ev.status === 'ended') {
+          setPendingOutgoingDuelTarget(null);
+          setIncomingDuelInvite(null);
+          setActiveDuel(null);
+          appendChat('sistema', formatUiText(langRef.current, 'msg.duelCancelled'), '#fde047');
+        }
+      },
+      onPartyInvite: (inv) => {
+        sfx.playUiClick();
+        const expiresAt = Date.now() + 30_000;
+        setIncomingPartyInvite({
+          inviteId: `srv-${inv.isAlliance ? 'raid' : 'party'}-${inv.fromCharId || inv.fromName}`,
+          fromId: inv.fromId,
+          fromName: inv.fromName,
+          fromFaction: inv.fromFaction,
+          fromLevel: inv.fromLevel,
+          fromClass: inv.fromClass,
+          isAlliance: inv.isAlliance,
+          expiresAt,
+        });
+        appendChat(
+          'grupo',
+          inv.isAlliance
+            ? L(
+                `${inv.fromName} te invita a una Alianza.`,
+                `${inv.fromName} invites you to an Alliance.`,
+                `${inv.fromName} te invită într-o Alianță.`
+              )
+            : inv.fromLevel > 0
+              ? formatUiText(langRef.current, 'msg.partyInvited', {
+                  name: inv.fromName,
+                  level: inv.fromLevel,
+                  className: translateClassName(inv.fromClass, langRef.current),
+                })
+              : L(
+                  `[Grupo] ${inv.fromName} te invitó a su grupo.`,
+                  `[Party] ${inv.fromName} invited you to a party.`,
+                  `[Grup] ${inv.fromName} te-a invitat în grupul său.`
+                ),
+          inv.isAlliance ? '#c4b5fd' : '#6ee7b7'
+        );
+      },
+      onPartySync: (ev) => {
+        if (pendingPartyTimerRef.current) {
+          window.clearTimeout(pendingPartyTimerRef.current);
+          pendingPartyTimerRef.current = null;
+        }
+        if (ev.event === 'declined') {
+          setPendingOutgoingPartyTarget(null);
+          sfx.playError();
+          appendChat(
+            'grupo',
+            formatUiText(langRef.current, 'msg.partyDeclined', {
+              name: ev.actorName || 'Jugador',
+            }),
+            '#fca5a5'
+          );
+          return;
+        }
+        if (ev.event === 'left' || ev.event === 'disbanded') {
+          setPendingOutgoingPartyTarget(null);
+          setPartyState(null);
+          appendChat('grupo', formatUiText(langRef.current, 'msg.partyDisbanded'), '#fde047');
+          return;
+        }
+        if (ev.event === 'member_left' && ev.actorId) {
+          setPartyState((prev) => {
+            if (!prev) return null;
+            const nextMembers = prev.members.filter((m) => m.id !== ev.actorId);
+            return nextMembers.length > 1 ? { ...prev, members: nextMembers } : null;
+          });
+          return;
+        }
+        if (ev.event === 'joined' || ev.event === 'member_joined') {
+          setPendingOutgoingPartyTarget((pending) => {
+            const mySrvId = shaiyaClient.getActiveCharId() ?? `srv-${playerRef.current.name}`;
+            const joinedId = ev.actorId ?? pending?.targetId;
+            const joinedName = ev.actorName ?? pending?.targetName;
+            setPartyState((prev) => {
+              const myEntry: PartyMemberInfo = {
+                id: mySrvId,
+                name: playerRef.current.name,
+                faction: playerFactionRef.current,
+                className: playerRef.current.className,
+                level: playerRef.current.level,
+                mapId: activeMapIdRef.current,
+                hp: playerRef.current.hp,
+                maxHp: playerRef.current.maxHp,
+                dead: playerRef.current.hp <= 0,
+              };
+              const baseMembers = prev?.members?.length ? [...prev.members] : [myEntry];
+              if (joinedId && joinedName && !baseMembers.some((m) => m.id === joinedId || m.name.toLowerCase() === joinedName.toLowerCase())) {
+                const matched = srvRemotePlayersRef.current.find(
+                  (rp) => rp.id === joinedId || rp.name.toLowerCase() === joinedName.toLowerCase()
+                );
+                baseMembers.push({
+                  id: joinedId,
+                  name: matched?.name ?? joinedName,
+                  faction: matched?.faction ?? playerFactionRef.current,
+                  className: matched?.className ?? 'Luchador',
+                  level: matched?.level ?? 0,
+                  mapId: matched?.mapId ?? activeMapIdRef.current,
+                  hp: matched?.hp ?? 1800,
+                  maxHp: matched?.maxHp ?? 1800,
+                  dead: matched?.dead ?? false,
+                });
+              }
+              return {
+                partyId: prev?.partyId ?? `srv-party-${Date.now()}`,
+                leaderId: prev?.leaderId ?? mySrvId,
+                isAlliance: Boolean(prev?.isAlliance || ev.isAlliance),
+                maxMembers: ev.isAlliance || prev?.isAlliance ? 30 : 7,
+                members: baseMembers,
+              };
+            });
+            return null;
+          });
+          sfx.playSpellCast();
+          appendChat('grupo', formatUiText(langRef.current, 'msg.partyJoined'), '#6ee7b7');
+        }
+      },
+      onDisconnected: (reason) => {
+        const wasOnline = networkModeRef.current === 'online';
+        networkModeRef.current = 'local';
+        setNetworkMode('local');
+        setSrvRemotePlayers([]);
+        setPlayer((p) => (p.server.startsWith('Shaiya ') ? { ...p, server: 'Shaiya JeClan (Local)' } : p));
+        appendChat(
+          'sistema',
+          wasOnline
+            ? `[Shaiya Net] Conexión online interrumpida: ${reason}. Comprueba que ps_game esté activo en el servidor.`
+            : formatUiText(langRef.current, 'msg.netDisconnected', { reason }),
+          '#fca5a5'
+        );
       },
     });
   }, [L, appendChat]);
@@ -1274,13 +1503,187 @@ export default function App() {
   const latestNetStateRef = useRef<() => PlayerNetState>(() => buildLocalPlayerNetState());
   latestNetStateRef.current = () => buildLocalPlayerNetState();
 
+  const myServerPlayerId = activeSavedChar?.id ?? shaiyaClient.getActiveCharId();
+  const isMyHudId = useCallback(
+    (id?: string | null) => Boolean(id && (id === pvpPlayerId || (myServerPlayerId && id === myServerPlayerId))),
+    [myServerPlayerId, pvpPlayerId]
+  );
+
   const activeDuelOpponentId = activeDuel
-    ? activeDuel.p1Id === pvpPlayerId
+    ? isMyHudId(activeDuel.p1Id)
       ? activeDuel.p2Id
-      : activeDuel.p2Id === pvpPlayerId
+      : isMyHudId(activeDuel.p2Id)
         ? activeDuel.p1Id
         : null
     : null;
+
+  const findWsPeerForTarget = useCallback(
+    (target: { id?: string; name?: string }) => {
+      if (target.id && !target.id.startsWith('srv-') && !target.id.startsWith('name-')) {
+        return { id: target.id, name: target.name ?? '' };
+      }
+      const cleanName = (target.name ?? '').trim().toLowerCase();
+      if (!cleanName) return null;
+      const wsMatch =
+        wsRemotePlayers.find((p) => p.name.toLowerCase() === cleanName) ??
+        allOnlinePlayers.find((p) => p.name.toLowerCase() === cleanName);
+      return wsMatch ? { id: wsMatch.id, name: wsMatch.name } : null;
+    },
+    [allOnlinePlayers, wsRemotePlayers]
+  );
+
+  const resolveServerCharNumId = useCallback(
+    (target: { id?: string; name?: string }): number => {
+      if (target.id?.startsWith('srv-')) {
+        const n = Number(target.id.slice(4));
+        if (Number.isFinite(n) && n > 0) return n;
+      }
+      const cleanName = (target.name ?? '').trim().toLowerCase();
+      if (cleanName) {
+        const srvMatch = srvRemotePlayers.find((p) => p.name.toLowerCase() === cleanName);
+        if (srvMatch?.id.startsWith('srv-')) {
+          const n = Number(srvMatch.id.slice(4));
+          if (Number.isFinite(n) && n > 0) return n;
+        }
+      }
+      return 0;
+    },
+    [srvRemotePlayers]
+  );
+
+  const dispatchPartyInvite = useCallback(
+    (target: { id: string; name: string }, isAlliance: boolean) => {
+      const wsPeer = findWsPeerForTarget(target);
+      let sentServer = false;
+      if (networkMode === 'online') {
+        const charId = resolveServerCharNumId(target);
+        sentServer = shaiyaClient.sendPartyInvite({
+          charId: charId || undefined,
+          targetName: target.name,
+          isAlliance,
+        });
+      }
+      if (wsPeer && pvpClient.isConnected()) {
+        pvpClient.sendPartyInvite(wsPeer.id, isAlliance);
+      }
+      if (!sentServer && !wsPeer) {
+        sfx.playError();
+        appendChat(
+          'sistema',
+          L(
+            `No se pudo enviar invitación a ${target.name} (sin conexión al servidor).`,
+            `Could not send invite to ${target.name} (not connected).`,
+            `Nu s-a putut trimite invitația către ${target.name}.`
+          ),
+          '#fca5a5'
+        );
+        return;
+      }
+      setPendingOutgoingPartyTarget({ targetId: target.id, targetName: target.name });
+      if (pendingPartyTimerRef.current) window.clearTimeout(pendingPartyTimerRef.current);
+      pendingPartyTimerRef.current = window.setTimeout(() => {
+        pendingPartyTimerRef.current = null;
+        setPendingOutgoingPartyTarget((cur) => (cur?.targetId === target.id ? null : cur));
+      }, 30_000);
+      if (sentServer) {
+        appendChat(
+          'grupo',
+          isAlliance
+            ? L(
+                `Invitación a Alianza enviada a ${target.name}.`,
+                `Alliance invite sent to ${target.name}.`,
+                `Invitație la Alianță trimisă către ${target.name}.`
+              )
+            : formatUiText(langRef.current, 'msg.partyInviteSent', { name: target.name }),
+          isAlliance ? '#c4b5fd' : '#6ee7b7'
+        );
+      }
+    },
+    [L, appendChat, findWsPeerForTarget, networkMode, resolveServerCharNumId]
+  );
+
+  const dispatchDuelInvite = useCallback(
+    (target: { id: string; name: string; dead?: boolean }) => {
+      if (target.dead) return;
+      const wsPeer = findWsPeerForTarget(target);
+      let sentServer = false;
+      if (networkMode === 'online') {
+        const charId = resolveServerCharNumId(target);
+        if (charId > 0) {
+          sentServer = shaiyaClient.sendDuelInvite(charId, target.name);
+        }
+      }
+      if (wsPeer && pvpClient.isConnected()) {
+        pvpClient.sendDuelInvite(wsPeer.id);
+      }
+      if (!sentServer && !wsPeer) {
+        sfx.playError();
+        appendChat(
+          'sistema',
+          L(
+            `${target.name} debe estar visible en el mismo mapa para retarlo a combate.`,
+            `${target.name} must be nearby on the same map to duel.`,
+            `${target.name} trebuie să fie pe aceeași hartă pentru duel.`
+          ),
+          '#fca5a5'
+        );
+        return;
+      }
+      setPendingOutgoingDuelTarget({ targetId: target.id, targetName: target.name });
+      if (pendingDuelTimerRef.current) window.clearTimeout(pendingDuelTimerRef.current);
+      pendingDuelTimerRef.current = window.setTimeout(() => {
+        pendingDuelTimerRef.current = null;
+        setPendingOutgoingDuelTarget((cur) => (cur?.targetId === target.id ? null : cur));
+      }, 30_000);
+      if (sentServer) {
+        appendChat(
+          'sistema',
+          formatUiText(langRef.current, 'msg.duelInviteSent', { name: target.name }),
+          '#fde047'
+        );
+      }
+    },
+    [L, appendChat, findWsPeerForTarget, networkMode, resolveServerCharNumId]
+  );
+
+  const dispatchWhisper = useCallback(
+    (target: { id?: string; name: string }, rawMessage: string) => {
+      const trimmed = rawMessage.trim();
+      const cleanName = target.name.trim();
+      if (!trimmed || !cleanName) return false;
+      const wsPeer = findWsPeerForTarget(target);
+      let sentServer = false;
+      if (networkMode === 'online') {
+        sentServer = shaiyaClient.sendWhisper(cleanName, trimmed);
+      }
+      if (wsPeer && pvpClient.isConnected()) {
+        pvpClient.sendWorldChat('whisper', trimmed, wsPeer.id);
+      }
+      if (!sentServer && !wsPeer) {
+        sfx.playError();
+        appendChat(
+          'sistema',
+          L(
+            `No se pudo susurrar a ${cleanName}.`,
+            `Could not whisper ${cleanName}.`,
+            `Nu s-a putut șopti lui ${cleanName}.`
+          ),
+          '#fca5a5'
+        );
+        return false;
+      }
+      if (sentServer) {
+        appendChat(
+          'normal',
+          `[${formatUiText(langRef.current, 'world.btnWhisper')}] ${trimmed}`,
+          '#f472b6',
+          formatUiText(langRef.current, 'msg.whisperTo', { name: cleanName })
+        );
+      }
+      return true;
+    },
+    [L, appendChat, findWsPeerForTarget, networkMode]
+  );
 
   useEffect(() => {
     if (!started) {
@@ -1895,8 +2298,6 @@ export default function App() {
           bringToFront(id);
           if (id === 'mall' && networkModeRef.current === 'online') {
             shaiyaClient.openItemMall().catch(() => {});
-          } else if (id === 'itemmail' && networkModeRef.current === 'online') {
-            shaiyaClient.requestItemMail().catch(() => {});
           }
         }
         return { ...prev, [id]: nextState };
@@ -1921,8 +2322,6 @@ export default function App() {
       bringToFront(id);
       if (id === 'mall' && networkModeRef.current === 'online') {
         shaiyaClient.openItemMall().catch(() => {});
-      } else if (id === 'itemmail' && networkModeRef.current === 'online') {
-        shaiyaClient.requestItemMail().catch(() => {});
       }
       setWindowStates((prev) => ({ ...prev, [id]: 'open' }));
     },
@@ -1995,7 +2394,18 @@ export default function App() {
             mp: Math.max(0, p.mp - sk.mpCost),
             sp: Math.max(0, p.sp - sk.spCost),
           }));
-          pvpClient.sendAllyHeal(allyTarget.id, healed);
+          if (networkMode === 'online' && allyTarget.id.startsWith('srv-')) {
+            const allyCharId = Number(allyTarget.id.slice(4));
+            shaiyaClient.sendAttackOrSkill(
+              sk.id,
+              Number.isFinite(allyCharId) && allyCharId > 0 ? allyCharId : null,
+              false,
+              sk.sqlSkillId,
+              'player'
+            );
+          } else {
+            pvpClient.sendAllyHeal(allyTarget.id, healed);
+          }
           setCooldowns((c) => ({ ...c, [skillId]: sk.cooldownSec }));
           return;
         }
@@ -2010,7 +2420,7 @@ export default function App() {
         pvpClient.sendHeal(nextHp);
         setCooldowns((c) => ({ ...c, [skillId]: sk.cooldownSec }));
         if (networkMode === 'online') {
-          shaiyaClient.sendAttackOrSkill(sk.id, selectedMobId, false, sk.sqlSkillId);
+          shaiyaClient.sendAttackOrSkill(sk.id, null, false, sk.sqlSkillId, 'player');
         }
         bridgeRef.current?.spawnHealEffect(healed, sk.id);
         appendChat(
@@ -2042,7 +2452,7 @@ export default function App() {
         }));
         setCooldowns((c) => ({ ...c, [skillId]: sk.cooldownSec }));
         if (networkMode === 'online') {
-          shaiyaClient.sendAttackOrSkill(sk.id, selectedMobId, false, sk.sqlSkillId);
+          shaiyaClient.sendAttackOrSkill(sk.id, null, false, sk.sqlSkillId, 'player');
         }
         bridgeRef.current?.spawnBuffEffect(skLoc.name, sk.accent, sk.id);
         const parts: string[] = [];
@@ -2132,8 +2542,14 @@ export default function App() {
         sp: Math.max(0, p.sp - sk.spCost),
       }));
       setCooldowns((c) => ({ ...c, [skillId]: sk.cooldownSec }));
-      if (networkMode === 'online') {
-        shaiyaClient.sendAttackOrSkill(sk.id, selectedMobId, hotbarSlots[0] === sk.id, sk.sqlSkillId);
+      if (networkMode === 'online' && !selectedRemotePlayerId) {
+        shaiyaClient.sendAttackOrSkill(
+          sk.id,
+          selectedMobId,
+          hotbarSlots[0] === sk.id,
+          sk.sqlSkillId,
+          'mob'
+        );
       }
       bridgeRef.current?.triggerAttack({
         skillId: sk.id,
@@ -2177,7 +2593,17 @@ export default function App() {
   const useQuickPotion = useCallback(
     (kind: 'hp' | 'mp') => {
       const invId = kind === 'hp' ? 'inv_hp_pot' : 'inv_mp_pot';
-      const item = inventory.find((i) => i.id === invId && i.qty > 0);
+      const item =
+        inventory.find((i) => i.id === invId && i.qty > 0) ??
+        inventory.find(
+          (i) =>
+            i.qty > 0 &&
+            !i.equipped &&
+            typeof i.bag === 'number' &&
+            i.bag >= 1 &&
+            i.bag <= 5 &&
+            (kind === 'hp' ? i.kind === 'potion_hp' : i.kind === 'potion_mp')
+        );
       if (!item) {
         appendChat(
           'sistema',
@@ -2187,11 +2613,17 @@ export default function App() {
         return;
       }
       sfx.playPotion();
-      if (networkMode === 'online') {
-        shaiyaClient.sendUseQuickPotion(kind);
+      if (
+        networkMode === 'online' &&
+        typeof item.bag === 'number' &&
+        item.bag >= 1 &&
+        item.bag <= 5 &&
+        typeof item.bagSlot === 'number'
+      ) {
+        shaiyaClient.sendUseItem(item.bag, item.bagSlot);
       }
       setInventory((prev) =>
-        prev.map((i) => (i.id === invId ? { ...i, qty: i.qty - 1 } : i))
+        prev.map((i) => (i.id === item.id ? { ...i, qty: i.qty - 1 } : i))
       );
       if (kind === 'hp') {
         pvpClient.sendHeal(Math.min(player.maxHp, player.hp + 140));
@@ -2918,9 +3350,6 @@ export default function App() {
 
   const handleRefreshItemMail = () => {
     sfx.playUiClick();
-    if (networkMode === 'online') {
-      shaiyaClient.requestItemMail().catch(() => {});
-    }
   };
 
   const handleDepositWarehouse = async (item: InventoryItem) => {
@@ -4351,7 +4780,7 @@ export default function App() {
       const targetPeer =
         remotePlayers.find((rp) => rp.name.toLowerCase() === targetName.toLowerCase()) ??
         allOnlinePlayers.find((ap) => ap.name.toLowerCase() === targetName.toLowerCase());
-      if (!targetPeer) {
+      if (!targetPeer && (!targetName || networkMode !== 'online')) {
         appendChat(
           'sistema',
           L(
@@ -4363,17 +4792,9 @@ export default function App() {
         );
         return;
       }
-      pvpClient.sendPartyInvite(targetPeer.id, isAlliance);
-      appendChat(
-        'grupo',
+      dispatchPartyInvite(
+        targetPeer ? { id: targetPeer.id, name: targetPeer.name } : { id: `name-${targetName}`, name: targetName },
         isAlliance
-          ? L(
-              `Invitación a Alianza enviada a ${targetPeer.name}.`,
-              `Alliance invite sent to ${targetPeer.name}.`,
-              `Invitație la Alianță trimisă către ${targetPeer.name}.`
-            )
-          : formatUiText(langRef.current, 'msg.partyInviteSent', { name: targetPeer.name }),
-        isAlliance ? '#c4b5fd' : '#6ee7b7'
       );
       return;
     }
@@ -4382,10 +4803,7 @@ export default function App() {
       const spIdx = rest.indexOf(' ');
       const targetName = spIdx > 0 ? rest.slice(0, spIdx).trim() : '';
       const msgBody = spIdx > 0 ? rest.slice(spIdx + 1).trim() : '';
-      const targetPeer = remotePlayers.find(
-        (rp) => rp.name.toLowerCase() === targetName.toLowerCase()
-      );
-      if (!targetPeer || !msgBody) {
+      if (!targetName || !msgBody) {
         appendChat(
           'sistema',
           '/w <Player> <msg>',
@@ -4393,7 +4811,23 @@ export default function App() {
         );
         return;
       }
-      pvpClient.sendWorldChat('whisper', msgBody, targetPeer.id);
+      const targetPeer =
+        remotePlayers.find((rp) => rp.name.toLowerCase() === targetName.toLowerCase()) ??
+        allOnlinePlayers.find((ap) => ap.name.toLowerCase() === targetName.toLowerCase());
+      dispatchWhisper(
+        targetPeer ? { id: targetPeer.id, name: targetPeer.name } : { name: targetName },
+        msgBody
+      );
+      return;
+    }
+    if (cmd.startsWith('/u ') || cmd.startsWith('/z ')) {
+      const isUnion = cmd.startsWith('/u ');
+      const msgBody = text.trim().slice(3).trim();
+      if (!msgBody) return;
+      if (networkMode === 'online') {
+        shaiyaClient.sendChat(isUnion ? 'alianza' : 'zona', msgBody);
+      }
+      appendChat(isUnion ? 'grupo' : 'sistema', msgBody, isUnion ? '#c4b5fd' : '#fde047', player.name);
       return;
     }
     const colorMap: Record<Exclude<ChatChannel, 'todo'>, string> = {
@@ -4403,10 +4837,13 @@ export default function App() {
       sistema: '#f2c94c',
     };
     if (networkMode === 'online') {
-      shaiyaClient.sendChat(channel, text);
+      shaiyaClient.sendChat(
+        channel === 'grupo' && partyState?.isAlliance ? 'alianza' : channel,
+        text
+      );
     }
     if (channel === 'grupo') {
-      if (partyState) {
+      if (partyState && pvpClient.isConnected()) {
         pvpClient.sendPartyChat(text);
         return;
       }
@@ -4537,7 +4974,12 @@ export default function App() {
     [partyState]
   );
   const selectedRemoteInMyParty = Boolean(
-    selectedRemotePlayer && partyState?.members.some((m) => m.id === selectedRemotePlayer.id)
+    selectedRemotePlayer &&
+      partyState?.members.some(
+        (m) =>
+          m.id === selectedRemotePlayer.id ||
+          m.name.toLowerCase() === selectedRemotePlayer.name.toLowerCase()
+      )
   );
   const selectedRemoteCanAttack = Boolean(
     selectedRemotePlayer &&
@@ -4625,13 +5067,30 @@ export default function App() {
         autoMoveMode={autoMoveMode}
         onCancelAutoMove={() => setAutoMoveMode('none')}
         onPvpAttackDispatch={(targetId, req) => {
-          pvpClient.sendPvpAttack({
-            targetId,
-            skillId: req.skillId,
-            skillName: req.skillName ?? L('Ataque', 'Attack', 'Atac'),
-            style: req.attackStyle,
-            rawDamage: req.damage,
-          });
+          const targetObj = remotePlayers.find((rp) => rp.id === targetId);
+          if (networkMode === 'online') {
+            const charNumId = resolveServerCharNumId({ id: targetId, name: targetObj?.name });
+            if (charNumId > 0) {
+              const sk = skills.find((s) => s.id === req.skillId);
+              shaiyaClient.sendAttackOrSkill(
+                req.skillId,
+                charNumId,
+                hotbarSlots[0] === req.skillId,
+                sk?.sqlSkillId,
+                'player'
+              );
+            }
+          }
+          const wsPeer = findWsPeerForTarget({ id: targetId, name: targetObj?.name });
+          if (wsPeer && pvpClient.isConnected()) {
+            pvpClient.sendPvpAttack({
+              targetId: wsPeer.id,
+              skillId: req.skillId,
+              skillName: req.skillName ?? L('Ataque', 'Attack', 'Atac'),
+              style: req.attackStyle,
+              rawDamage: req.damage,
+            });
+          }
         }}
         onCombatEvent={handleCombatEvent}
         bridgeRef={bridgeRef}
@@ -4771,8 +5230,8 @@ export default function App() {
                   {rt.faction === 'luz'
                     ? L('Luz', 'Light', 'Lumină')
                     : L('Furia', 'Fury', 'Furie')}
-                  ] {rt.name} {t('common.levelShort')}
-                  {rt.level}
+                  ] {rt.name}
+                  {rt.level > 0 ? ` ${t('common.levelShort')}${rt.level}` : ''}
                 </span>
                 {(rt.selected || rt.inDuelWithMe || rt.inMyParty || rt.isEnemyFaction) && (
                   <div className="w-14 h-1.5 bg-black/85 border border-[#7c653b] mt-0.5 overflow-hidden">
@@ -4922,6 +5381,9 @@ export default function App() {
           onEnterWorld={async () => {
             let enterWorldErrMsg: string | null = null;
             if (activeSavedChar) {
+              // Apply base class visuals/skills BEFORE enterWorld so 0x0105/0x0106/0x0521/0x0526 from ps_game
+              // are never overwritten afterward.
+              applyCharacterToPlayer(activeSavedChar);
               const isOnlineSession = networkModeRef.current === 'online' || shaiyaClient.hasActiveSession;
               if (isOnlineSession) {
                 try {
@@ -4930,10 +5392,11 @@ export default function App() {
                   setNetworkMode('online');
                 } catch (err) {
                   console.warn('Online enterWorld failed:', err);
+                  networkModeRef.current = 'local';
+                  setNetworkMode('local');
                   enterWorldErrMsg = `[Shaiya Net] Error al entrar al mundo online (${err instanceof Error ? err.message : 'timeout'}). Comprueba que ps_game esté activo en el servidor.`;
                 }
               }
-              applyCharacterToPlayer(activeSavedChar);
               const startMapId =
                 activeSavedChar.mapId && activeSavedChar.mapId > 0
                   ? activeSavedChar.mapId
@@ -5041,12 +5504,23 @@ export default function App() {
                           : t('world.partyTitle', { count: partyState.members.length })}
                       </span>
                       <div className="flex items-center gap-1 shrink-0">
-                        {partyState.leaderId === pvpPlayerId && (
+                        {isMyHudId(partyState.leaderId) && (
                           <button
                             type="button"
                             onClick={() => {
                               sfx.playUiClick();
-                              pvpClient.sendPartyPromoteAlliance(!partyState.isAlliance);
+                              if (pvpClient.isConnected()) {
+                                pvpClient.sendPartyPromoteAlliance(!partyState.isAlliance);
+                              }
+                              setPartyState((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      isAlliance: !prev.isAlliance,
+                                      maxMembers: !prev.isAlliance ? 30 : 7,
+                                    }
+                                  : null
+                              );
                             }}
                             className={`text-[8.5px] px-1.5 py-0.5 rounded border ${
                               partyState.isAlliance
@@ -5064,6 +5538,7 @@ export default function App() {
                           onClick={() => {
                             sfx.playUiClick();
                             pvpClient.sendPartyLeave();
+                            setPartyState(null);
                           }}
                           className="text-[9px] px-1.5 py-0.5 rounded bg-[#3b1515] border border-[#7f1d1d] text-[#fecaca] hover:bg-[#521b1b]"
                           title={L('Salir del grupo', 'Leave party', 'Părăsește grupul')}
@@ -5074,11 +5549,11 @@ export default function App() {
                     </div>
                     <div className="space-y-1 max-h-[168px] overflow-y-auto">
                       {partyState.members
-                        .filter((m) => m.id !== pvpPlayerId)
+                        .filter((m) => !isMyHudId(m.id))
                         .map((m) => {
                           const hpPct = Math.max(0, Math.min(100, (m.hp / Math.max(1, m.maxHp)) * 100));
                           const isLeader = partyState.leaderId === m.id;
-                          const amLeader = partyState.leaderId === pvpPlayerId;
+                          const amLeader = isMyHudId(partyState.leaderId);
                           const sameMap = m.mapId === activeMapId;
                           return (
                             <div
@@ -5108,8 +5583,8 @@ export default function App() {
                                     {m.name}
                                   </span>
                                   <span className="text-[8.5px] text-[#a7f3d0] shrink-0">
-                                    {t('common.levelShort')}
-                                    {m.level} {sameMap ? '' : `· M${m.mapId}`}
+                                    {m.level > 0 ? `${t('common.levelShort')}${m.level} ` : ''}
+                                    {sameMap ? '' : `· M${m.mapId}`}
                                   </span>
                                 </div>
                                 <div className="mt-0.5 h-1.5 w-full bg-[#1a0b0b] border border-[#465947] overflow-hidden rounded-[1px]">
@@ -5134,7 +5609,13 @@ export default function App() {
                                   type="button"
                                   onClick={() => {
                                     sfx.playUiClick();
-                                    pvpClient.sendPartyKick(m.id);
+                                    const wsPeer = findWsPeerForTarget(m);
+                                    if (wsPeer) pvpClient.sendPartyKick(wsPeer.id);
+                                    setPartyState((prev) => {
+                                      if (!prev) return null;
+                                      const next = prev.members.filter((x) => x.id !== m.id);
+                                      return next.length > 1 ? { ...prev, members: next } : null;
+                                    });
                                   }}
                                   title={L(`Expulsar a ${m.name}`, `Kick ${m.name}`, `Dă afară pe ${m.name}`)}
                                   className="text-[10px] px-1 text-[#fca5a5] hover:text-white"
@@ -5362,8 +5843,8 @@ export default function App() {
                                         </span>
                                       </div>
                                       <span className="text-[9.5px] text-[#cbd5e1] shrink-0">
-                                        {t('common.levelShort')}
-                                        {rp.level} · {dist}m
+                                        {rp.level > 0 ? `${t('common.levelShort')}${rp.level} · ` : ''}
+                                        {dist}m
                                       </span>
                                     </div>
                                     <div className="flex flex-wrap items-center gap-1">
@@ -5392,7 +5873,7 @@ export default function App() {
                                             type="button"
                                             onClick={() => {
                                               sfx.playUiClick();
-                                              pvpClient.sendPartyInvite(rp.id, false);
+                                              dispatchPartyInvite(rp, false);
                                             }}
                                             className="text-[9.5px] px-1.5 py-0.5 rounded bg-[#143321] border border-[#22c55e] text-[#bbf7d0] hover:bg-[#19442b]"
                                           >
@@ -5402,7 +5883,7 @@ export default function App() {
                                             type="button"
                                             onClick={() => {
                                               sfx.playUiClick();
-                                              pvpClient.sendPartyInvite(rp.id, true);
+                                              dispatchPartyInvite(rp, true);
                                             }}
                                             className="text-[9.5px] px-1.5 py-0.5 rounded bg-[#2e1065] border border-[#a855f7] text-[#ede9fe] hover:bg-[#4c1d95]"
                                           >
@@ -5415,7 +5896,7 @@ export default function App() {
                                           type="button"
                                           onClick={() => {
                                             sfx.playUiClick();
-                                            pvpClient.sendDuelInvite(rp.id);
+                                            dispatchDuelInvite(rp);
                                           }}
                                           className="text-[9.5px] px-1.5 py-0.5 rounded bg-[#3b290c] border border-[#ca8a04] text-[#fef08a] hover:bg-[#4e3610]"
                                         >
@@ -5474,8 +5955,8 @@ export default function App() {
                                         </span>
                                       </div>
                                       <span className="text-[9px] text-[#93c5fd] shrink-0 truncate max-w-[125px]">
-                                        {t('common.levelShort')}
-                                        {op.level} · M{op.mapId} ({opMapName})
+                                        {op.level > 0 ? `${t('common.levelShort')}${op.level} · ` : ''}
+                                        M{op.mapId} ({opMapName})
                                       </span>
                                     </div>
                                     <div className="flex flex-wrap items-center gap-1">
@@ -5492,7 +5973,7 @@ export default function App() {
                                             type="button"
                                             onClick={() => {
                                               sfx.playUiClick();
-                                              pvpClient.sendPartyInvite(op.id, false);
+                                              dispatchPartyInvite(op, false);
                                             }}
                                             className="text-[9.5px] px-1.5 py-0.5 rounded bg-[#143321] border border-[#22c55e] text-[#bbf7d0] hover:bg-[#19442b]"
                                           >
@@ -5502,7 +5983,7 @@ export default function App() {
                                             type="button"
                                             onClick={() => {
                                               sfx.playUiClick();
-                                              pvpClient.sendPartyInvite(op.id, true);
+                                              dispatchPartyInvite(op, true);
                                             }}
                                             className="text-[9.5px] px-1.5 py-0.5 rounded bg-[#2e1065] border border-[#a855f7] text-[#ede9fe] hover:bg-[#4c1d95]"
                                           >
@@ -5612,7 +6093,12 @@ export default function App() {
                       type="button"
                       onClick={() => {
                         sfx.playUiClick();
-                        pvpClient.sendDuelForfeit();
+                        if (activeDuel.duelId.startsWith('srv-') && networkMode === 'online') {
+                          shaiyaClient.respondDuelInvite(false);
+                          setActiveDuel(null);
+                        } else {
+                          pvpClient.sendDuelForfeit();
+                        }
                       }}
                       className="text-[10px] px-2 py-0.5 rounded bg-[#4c1414] border border-[#b91c1c] text-[#fecaca] hover:bg-[#6b1a1a]"
                     >
@@ -5623,7 +6109,7 @@ export default function App() {
 
                 {duelResult && !activeDuel && (
                   <div className="pointer-events-auto shaiya-panel rounded px-3 py-1.5 border border-[#facc15] bg-[#1a1508]/95 text-xs font-bold text-[#fde68a] shadow-lg">
-                    {duelResult.winnerId === pvpPlayerId
+                    {isMyHudId(duelResult.winnerId)
                       ? `${t('world.duelResultWin')} (${duelResult.loserName})`
                       : `${t('world.duelResultLose')} · ${duelResult.winnerName} vs ${duelResult.loserName}`}
                   </div>
@@ -5649,8 +6135,10 @@ export default function App() {
                             {selectedRemotePlayer.name}
                           </span>
                           <span className="text-[10px] text-[#d4c49a]">
-                            {t('common.levelShort')}
-                            {selectedRemotePlayer.level} {translateClassName(selectedRemotePlayer.className, lang)}
+                            {selectedRemotePlayer.level > 0
+                              ? `${t('common.levelShort')}${selectedRemotePlayer.level} `
+                              : ''}
+                            {translateClassName(selectedRemotePlayer.className, lang)}
                           </span>
                           {selectedRemoteInMyParty && (
                             <span className="text-[9px] font-bold px-1 rounded bg-[#14532d] text-[#86efac] uppercase">
@@ -5701,7 +6189,17 @@ export default function App() {
                             type="button"
                             onClick={() => {
                               sfx.playHeal();
-                              pvpClient.sendAllyHeal(selectedRemotePlayer.id, 140 + Math.round(player.wis * 1.4));
+                              if (networkMode === 'online') {
+                                const charNumId = resolveServerCharNumId(selectedRemotePlayer);
+                                const healSk = skills.find((s) => s.combatMode === 'heal');
+                                if (charNumId > 0 && healSk) {
+                                  shaiyaClient.sendAttackOrSkill(healSk.id, charNumId, false, healSk.sqlSkillId, 'player');
+                                }
+                              }
+                              const wsPeer = findWsPeerForTarget(selectedRemotePlayer);
+                              if (wsPeer && pvpClient.isConnected()) {
+                                pvpClient.sendAllyHeal(wsPeer.id, 140 + Math.round(player.wis * 1.4));
+                              }
                             }}
                             className="text-[10.5px] font-bold px-2 py-1 rounded bg-[#14532d] border border-[#22c55e] text-[#dcfce7] hover:bg-[#166534]"
                           >
@@ -5717,7 +6215,11 @@ export default function App() {
                                 type="button"
                                 onClick={() => {
                                   sfx.playUiClick();
-                                  pvpClient.sendPartyInviteCancel(pendingOutgoingPartyTarget.targetId);
+                                  const wsPeer = findWsPeerForTarget({
+                                    id: pendingOutgoingPartyTarget.targetId,
+                                    name: pendingOutgoingPartyTarget.targetName,
+                                  });
+                                  if (wsPeer) pvpClient.sendPartyInviteCancel(wsPeer.id);
                                   setPendingOutgoingPartyTarget(null);
                                 }}
                                 className="underline text-[#fca5a5] hover:text-white ml-0.5"
@@ -5731,7 +6233,7 @@ export default function App() {
                                 type="button"
                                 onClick={() => {
                                   sfx.playUiClick();
-                                  pvpClient.sendPartyInvite(selectedRemotePlayer.id, false);
+                                  dispatchPartyInvite(selectedRemotePlayer, false);
                                 }}
                                 className="text-[10.5px] font-bold px-2 py-1 rounded bg-[#143321] border border-[#4ade80] text-[#dcfce7] hover:bg-[#1a452c]"
                               >
@@ -5741,7 +6243,7 @@ export default function App() {
                                 type="button"
                                 onClick={() => {
                                   sfx.playUiClick();
-                                  pvpClient.sendPartyInvite(selectedRemotePlayer.id, true);
+                                  dispatchPartyInvite(selectedRemotePlayer, true);
                                 }}
                                 className="text-[10.5px] font-bold px-2 py-1 rounded bg-[#2e1065] border border-[#a855f7] text-[#ede9fe] hover:bg-[#4c1d95]"
                               >
@@ -5759,7 +6261,14 @@ export default function App() {
                                 type="button"
                                 onClick={() => {
                                   sfx.playUiClick();
-                                  pvpClient.sendDuelCancel(pendingOutgoingDuelTarget.targetId);
+                                  const wsPeer = findWsPeerForTarget({
+                                    id: pendingOutgoingDuelTarget.targetId,
+                                    name: pendingOutgoingDuelTarget.targetName,
+                                  });
+                                  if (wsPeer) pvpClient.sendDuelCancel(wsPeer.id);
+                                  if (networkMode === 'online') {
+                                    shaiyaClient.respondDuelInvite(false);
+                                  }
                                   setPendingOutgoingDuelTarget(null);
                                 }}
                                 className="underline text-[#fca5a5] hover:text-white ml-0.5"
@@ -5772,7 +6281,7 @@ export default function App() {
                               type="button"
                               onClick={() => {
                                 sfx.playUiClick();
-                                pvpClient.sendDuelInvite(selectedRemotePlayer.id);
+                                dispatchDuelInvite(selectedRemotePlayer);
                               }}
                               className="text-[10.5px] font-bold px-2 py-1 rounded shaiya-btn"
                             >
@@ -5811,7 +6320,7 @@ export default function App() {
                           e.preventDefault();
                           const trimmed = whisperDraft.trim();
                           if (!trimmed) return;
-                          pvpClient.sendWorldChat('whisper', trimmed, selectedRemotePlayer.id);
+                          dispatchWhisper(selectedRemotePlayer, trimmed);
                           setWhisperDraft('');
                           setWhisperOpen(false);
                         }}
@@ -6076,19 +6585,78 @@ export default function App() {
                 : t('world.partyInviteTitle')}
             </h2>
             <p className="text-xs text-[#e5dec9] leading-relaxed">
-              {t(incomingPartyInvite.isAlliance ? 'world.allianceInviteText' : 'world.partyInviteText', {
-                name: incomingPartyInvite.fromName,
-                level: incomingPartyInvite.fromLevel,
-                className: translateClassName(incomingPartyInvite.fromClass, lang),
-              })}{' '}
-              ({translateFactionLabel(incomingPartyInvite.fromFaction, lang)})
+              {incomingPartyInvite.fromLevel > 0 ? (
+                <>
+                  {t(incomingPartyInvite.isAlliance ? 'world.allianceInviteText' : 'world.partyInviteText', {
+                    name: incomingPartyInvite.fromName,
+                    level: incomingPartyInvite.fromLevel,
+                    className: translateClassName(incomingPartyInvite.fromClass, lang),
+                  })}{' '}
+                  ({translateFactionLabel(incomingPartyInvite.fromFaction, lang)})
+                </>
+              ) : (
+                <>
+                  {incomingPartyInvite.isAlliance
+                    ? L(
+                        `${incomingPartyInvite.fromName} te invita a unirte a su Alianza.`,
+                        `${incomingPartyInvite.fromName} invites you to join their Alliance.`,
+                        `${incomingPartyInvite.fromName} te invită să te alături Alianței sale.`
+                      )
+                    : L(
+                        `${incomingPartyInvite.fromName} te invita a unirte a su grupo.`,
+                        `${incomingPartyInvite.fromName} invites you to join their party.`,
+                        `${incomingPartyInvite.fromName} te invită să te alături grupului său.`
+                      )}
+                </>
+              )}
             </p>
             <div className="flex items-center gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => {
                   sfx.playSpellCast();
-                  pvpClient.sendPartyResponse(incomingPartyInvite.inviteId, true);
+                  if (incomingPartyInvite.inviteId.startsWith('srv-')) {
+                    shaiyaClient.respondPartyInvite(Boolean(incomingPartyInvite.isAlliance), true);
+                    const mySrvId = myServerPlayerId ?? `srv-${player.name}`;
+                    const fromMatched = remotePlayers.find(
+                      (rp) =>
+                        rp.id === incomingPartyInvite.fromId ||
+                        rp.name.toLowerCase() === incomingPartyInvite.fromName.toLowerCase()
+                    );
+                    setPartyState({
+                      partyId: incomingPartyInvite.inviteId,
+                      leaderId: incomingPartyInvite.fromId,
+                      isAlliance: Boolean(incomingPartyInvite.isAlliance),
+                      maxMembers: incomingPartyInvite.isAlliance ? 30 : 7,
+                      members: [
+                        {
+                          id: incomingPartyInvite.fromId,
+                          name: incomingPartyInvite.fromName,
+                          faction: incomingPartyInvite.fromFaction,
+                          className: incomingPartyInvite.fromClass,
+                          level: incomingPartyInvite.fromLevel,
+                          mapId: activeMapId,
+                          hp: fromMatched?.hp ?? 1800,
+                          maxHp: fromMatched?.maxHp ?? 1800,
+                          dead: false,
+                        },
+                        {
+                          id: mySrvId,
+                          name: player.name,
+                          faction: playerFaction,
+                          className: player.className,
+                          level: player.level,
+                          mapId: activeMapId,
+                          hp: player.hp,
+                          maxHp: player.maxHp,
+                          dead: playerDead,
+                        },
+                      ],
+                    });
+                    appendChat('grupo', formatUiText(langRef.current, 'msg.partyJoined'), '#6ee7b7');
+                  } else {
+                    pvpClient.sendPartyResponse(incomingPartyInvite.inviteId, true);
+                  }
                   setIncomingPartyInvite(null);
                 }}
                 className={`flex-1 min-h-[40px] rounded border font-bold text-xs tracking-wide ${
@@ -6105,7 +6673,11 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   sfx.playUiClick();
-                  pvpClient.sendPartyResponse(incomingPartyInvite.inviteId, false);
+                  if (incomingPartyInvite.inviteId.startsWith('srv-')) {
+                    shaiyaClient.respondPartyInvite(Boolean(incomingPartyInvite.isAlliance), false);
+                  } else {
+                    pvpClient.sendPartyResponse(incomingPartyInvite.inviteId, false);
+                  }
                   setIncomingPartyInvite(null);
                 }}
                 className="flex-1 min-h-[40px] rounded bg-[#3b1515] border border-[#991b1b] text-[#fecaca] font-bold text-xs tracking-wide hover:bg-[#521b1b]"
@@ -6125,19 +6697,58 @@ export default function App() {
               ⚔ {t('world.duelInviteTitle')}
             </h2>
             <p className="text-xs text-[#e5dec9] leading-relaxed">
-              {t('world.duelInviteText', {
-                name: incomingDuelInvite.fromName,
-                level: incomingDuelInvite.fromLevel,
-                className: translateClassName(incomingDuelInvite.fromClass, lang),
-              })}{' '}
-              ({translateFactionLabel(incomingDuelInvite.fromFaction, lang)})
+              {incomingDuelInvite.fromLevel > 0 ? (
+                <>
+                  {t('world.duelInviteText', {
+                    name: incomingDuelInvite.fromName,
+                    level: incomingDuelInvite.fromLevel,
+                    className: translateClassName(incomingDuelInvite.fromClass, lang),
+                  })}{' '}
+                  ({translateFactionLabel(incomingDuelInvite.fromFaction, lang)})
+                </>
+              ) : (
+                <>
+                  {L(
+                    `${incomingDuelInvite.fromName} te reta a un combate 1v1.`,
+                    `${incomingDuelInvite.fromName} challenges you to a 1v1 duel.`,
+                    `${incomingDuelInvite.fromName} te provoacă la o luptă 1v1.`
+                  )}
+                </>
+              )}
             </p>
             <div className="flex items-center gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => {
                   sfx.playSpellCast();
-                  pvpClient.sendDuelResponse(incomingDuelInvite.duelId, true);
+                  if (incomingDuelInvite.duelId.startsWith('srv-')) {
+                    shaiyaClient.respondDuelInvite(true);
+                    const mySrvId = myServerPlayerId ?? `srv-${player.name}`;
+                    setSelectedMobId(null);
+                    setSelectedRemotePlayerId(incomingDuelInvite.fromId);
+                    setActiveDuel({
+                      duelId: incomingDuelInvite.duelId,
+                      p1Id: incomingDuelInvite.fromId,
+                      p1Name: incomingDuelInvite.fromName,
+                      p1Faction: incomingDuelInvite.fromFaction,
+                      p2Id: mySrvId,
+                      p2Name: player.name,
+                      p2Faction: playerFaction,
+                      mapId: activeMapId,
+                      status: 'active',
+                      secondsLeft: 0,
+                    });
+                    appendChat(
+                      'sistema',
+                      formatUiText(langRef.current, 'msg.duelStarted', {
+                        p1: incomingDuelInvite.fromName,
+                        p2: player.name,
+                      }),
+                      '#f87171'
+                    );
+                  } else {
+                    pvpClient.sendDuelResponse(incomingDuelInvite.duelId, true);
+                  }
                   setIncomingDuelInvite(null);
                 }}
                 className="flex-1 min-h-[40px] rounded shaiya-btn font-bold text-xs tracking-wide"
@@ -6148,7 +6759,11 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   sfx.playUiClick();
-                  pvpClient.sendDuelResponse(incomingDuelInvite.duelId, false);
+                  if (incomingDuelInvite.duelId.startsWith('srv-')) {
+                    shaiyaClient.respondDuelInvite(false);
+                  } else {
+                    pvpClient.sendDuelResponse(incomingDuelInvite.duelId, false);
+                  }
                   setIncomingDuelInvite(null);
                 }}
                 className="flex-1 min-h-[40px] rounded bg-[#3b1515] border border-[#991b1b] text-[#fecaca] font-bold text-xs tracking-wide hover:bg-[#521b1b]"
