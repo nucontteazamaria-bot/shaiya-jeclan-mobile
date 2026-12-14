@@ -68,6 +68,22 @@ interface ShaiyaAnatomicalRig {
   segments: BoneSegment[];
 }
 
+type HandGripMode = 'none' | 'weapon' | 'shield';
+
+interface FingerBoneGripSpec {
+  side: 'posX' | 'negX';
+  restLocalQ: THREE.Quaternion;
+  weaponGripLocalQ: THREE.Quaternion;
+  shieldGripLocalQ: THREE.Quaternion;
+}
+
+interface HandGripConfig {
+  handBone: THREE.Bone | null;
+  hasFingerRig: boolean;
+  weaponGripLocal: THREE.Vector3;
+  shieldGripLocal: THREE.Vector3;
+}
+
 interface RetargetDriverState {
   normGroup: THREE.Group;
   shaiyaMirrorGroup: THREE.Group;
@@ -82,10 +98,14 @@ interface RetargetDriverState {
     alignedRestWorldQ: THREE.Quaternion;
     restWorldPos: THREE.Vector3;
   }[];
+  mappedByBone: Map<THREE.Bone, RetargetDriverState['orderedBones'][number]>;
+  fingerGripByBone: Map<THREE.Bone, FingerBoneGripSpec>;
   orderedObjects: THREE.Object3D[];
   pelvisHeightScale: number;
   handPosXBone: THREE.Bone | null;
   handNegXBone: THREE.Bone | null;
+  handGripPosX: HandGripConfig;
+  handGripNegX: HandGripConfig;
 }
 
 export interface GlbMaterialGradingUniforms {
@@ -176,6 +196,17 @@ export class GlbCostumeInstance {
   private readonly tmpOffset = new THREE.Vector3();
   private readonly tmpUserAdj = new THREE.Matrix4();
   private readonly tmpHandPosChr = new THREE.Vector3();
+  private readonly tmpGripChr = new THREE.Vector3();
+  private readonly tmpHiltChr = new THREE.Vector3();
+
+  private resolveGlbHandSide(shaiyaBoneIdx: number): 'posX' | 'negX' {
+    const rt = this.retarget;
+    if (!rt) return 'negX';
+    if (shaiyaBoneIdx === rt.rig.roleToBone.handPosX) return 'posX';
+    if (shaiyaBoneIdx === rt.rig.roleToBone.handNegX) return 'negX';
+    const bindP = rt.rig.bindPos[shaiyaBoneIdx];
+    return bindP && bindP.x >= 0 ? 'posX' : 'negX';
+  }
 
   public updateFromChr(chrEntity: ChrEntityInstance, meta?: CustomGlbCostumeMeta | null): void {
     const world = chrEntity.getWorldMatrices();
@@ -193,21 +224,40 @@ export class GlbCostumeInstance {
     const rt = this.retarget;
     if (!rt) return;
 
+    // Determine which GLB hand(s) hold a weapon, shield, or dual off-hand weapon this frame
+    let posXGripMode: HandGripMode = 'none';
+    let negXGripMode: HandGripMode = 'none';
+    const ctx = chrEntity.getWeaponAttachmentContext();
+    const swap = Boolean(meta?.swapWeaponHand);
+    const swapShield = meta?.swapShieldHand !== undefined ? meta.swapShieldHand : swap;
+
+    if (ctx.weaponMesh) {
+      const targetLeftBone = swap ? !ctx.weaponLeftBone : ctx.weaponLeftBone;
+      const targetBoneIdx = targetLeftBone ? chrEntity.model.leftHand : chrEntity.model.rightHand;
+      const side = this.resolveGlbHandSide(targetBoneIdx);
+      if (side === 'posX') posXGripMode = 'weapon';
+      else negXGripMode = 'weapon';
+    }
+    if (ctx.shieldMesh) {
+      const targetLeftBone = swapShield ? !ctx.shieldLeftBone : ctx.shieldLeftBone;
+      const targetBoneIdx = targetLeftBone ? chrEntity.model.leftHand : chrEntity.model.rightHand;
+      const side = this.resolveGlbHandSide(targetBoneIdx);
+      const offhandMode: HandGripMode = ctx.shieldClass === '19' ? 'shield' : 'weapon';
+      if (side === 'posX') posXGripMode = offhandMode;
+      else negXGripMode = offhandMode;
+    }
+
     rt.normGroup.updateMatrix();
     const normRootMat = this.getScratchMat(rt.normGroup).copy(rt.normGroup.matrix);
     this.getScratchQuat(rt.normGroup).setFromRotationMatrix(
       this.tmpMat4.extractRotation(normRootMat)
     );
 
-    const mappedByBone = new Map<THREE.Bone, RetargetDriverState['orderedBones'][number]>();
-    for (const entry of rt.orderedBones) {
-      mappedByBone.set(entry.bone, entry);
-    }
-
     const bc = (world.length / 16) | 0;
 
     for (const obj of rt.orderedObjects) {
-      const entry = obj instanceof THREE.Bone ? mappedByBone.get(obj) : undefined;
+      const isBone = obj instanceof THREE.Bone;
+      const entry = isBone ? rt.mappedByBone.get(obj) : undefined;
       const pMat = obj.parent
         ? this.normWorldMats.get(obj.parent) ?? normRootMat
         : normRootMat;
@@ -249,6 +299,18 @@ export class GlbCostumeInstance {
           this.tmpMat4B.copy(pMat).invert();
           entry.bone.position.copy(this.tmpVec3B.applyMatrix4(this.tmpMat4B));
         }
+      } else if (isBone) {
+        const fg = rt.fingerGripByBone.get(obj);
+        if (fg) {
+          const gMode = fg.side === 'posX' ? posXGripMode : negXGripMode;
+          obj.quaternion.copy(
+            gMode === 'weapon'
+              ? fg.weaponGripLocalQ
+              : gMode === 'shield'
+                ? fg.shieldGripLocalQ
+                : fg.restLocalQ
+          );
+        }
       }
 
       obj.updateMatrix();
@@ -268,21 +330,47 @@ export class GlbCostumeInstance {
   private resolveGlbHandPosChr(shaiyaBoneIdx: number): THREE.Vector3 | null {
     const rt = this.retarget;
     if (!rt) return null;
-    let handBone: THREE.Bone | null = null;
-    if (shaiyaBoneIdx === rt.rig.roleToBone.handPosX) {
-      handBone = rt.handPosXBone;
-    } else if (shaiyaBoneIdx === rt.rig.roleToBone.handNegX) {
-      handBone = rt.handNegXBone;
-    } else {
-      const bindP = rt.rig.bindPos[shaiyaBoneIdx];
-      handBone = bindP && bindP.x >= 0 ? rt.handPosXBone : rt.handNegXBone;
-    }
+    const side = this.resolveGlbHandSide(shaiyaBoneIdx);
+    const handBone = side === 'posX' ? rt.handPosXBone : rt.handNegXBone;
     if (!handBone) return null;
     const mat = this.normWorldMats.get(handBone);
     if (!mat) return null;
     const e = mat.elements;
     this.tmpHandPosChr.set(e[12], e[13], -e[14]);
     return this.tmpHandPosChr;
+  }
+
+  private resolveGlbGripPosChr(shaiyaBoneIdx: number, isShield: boolean): THREE.Vector3 | null {
+    const rt = this.retarget;
+    if (!rt) return null;
+    const side = this.resolveGlbHandSide(shaiyaBoneIdx);
+    const cfg = side === 'posX' ? rt.handGripPosX : rt.handGripNegX;
+    if (!cfg.handBone || !cfg.hasFingerRig) return null;
+    const mat = this.normWorldMats.get(cfg.handBone);
+    if (!mat) return null;
+    this.tmpGripChr
+      .copy(isShield ? cfg.shieldGripLocal : cfg.weaponGripLocal)
+      .applyMatrix4(mat);
+    this.tmpGripChr.z = -this.tmpGripChr.z;
+    return this.tmpGripChr;
+  }
+
+  private snapMatrixHiltToGrip(
+    mat: THREE.Matrix4,
+    itemClass: string,
+    gripChr: THREE.Vector3
+  ): void {
+    const isBow = itemClass === '13' || itemClass === '14';
+    const isShield = itemClass === '19';
+    if (isBow || isShield) {
+      this.tmpHiltChr.set(0, 0, 0).applyMatrix4(mat);
+    } else {
+      this.tmpHiltChr.set(0.017, 0, 0.017).applyMatrix4(mat);
+    }
+    const e = mat.elements;
+    e[12] += gripChr.x - this.tmpHiltChr.x;
+    e[13] += gripChr.y - this.tmpHiltChr.y;
+    e[14] += gripChr.z - this.tmpHiltChr.z;
   }
 
   private syncAttachedEquipment(
@@ -304,6 +392,10 @@ export class GlbCostumeInstance {
       const targetBoneIdx = targetLeftBone ? chrEntity.model.leftHand : chrEntity.model.rightHand;
       const handPosChr = this.resolveGlbHandPosChr(targetBoneIdx);
       if (chrEntity.computeEquippedBaseMatrix(targetLeftBone, ctx.weaponClass, handPosChr, this.tmpMat4)) {
+        const gripChr = this.resolveGlbGripPosChr(targetBoneIdx, false);
+        if (gripChr) {
+          this.snapMatrixHiltToGrip(this.tmpMat4, ctx.weaponClass, gripChr);
+        }
         this.tmpOffset.set(offX, offY, offZ);
         this.tmpEuler.set(rotX, rotY, rotZ, 'XYZ');
         this.tmpQuatA.setFromEuler(this.tmpEuler);
@@ -320,6 +412,11 @@ export class GlbCostumeInstance {
       const targetBoneIdx = targetLeftBone ? chrEntity.model.leftHand : chrEntity.model.rightHand;
       const handPosChr = this.resolveGlbHandPosChr(targetBoneIdx);
       if (chrEntity.computeEquippedBaseMatrix(targetLeftBone, ctx.shieldClass, handPosChr, this.tmpMat4)) {
+        const isRealShield = ctx.shieldClass === '19';
+        const gripChr = this.resolveGlbGripPosChr(targetBoneIdx, isRealShield);
+        if (gripChr) {
+          this.snapMatrixHiltToGrip(this.tmpMat4, ctx.shieldClass, gripChr);
+        }
         const sScale = Math.max(0.25, Math.min(3.0, meta?.shieldScale ?? 1));
         const sOffX = meta?.shieldOffsetX ?? 0;
         const sOffY = meta?.shieldOffsetY ?? 0;
@@ -1447,8 +1544,433 @@ function buildRetargetGlbInstance(
 
   normGroup.updateMatrixWorld(true);
 
+  type FingerKind = 'thumb' | 'index' | 'middle' | 'ring' | 'pinky' | 'generic';
+
+  const detectFingerKind = (name: string): FingerKind => {
+    const n = name.toLowerCase();
+    if (n.includes('thumb') || n.includes('pollex') || n.includes('pulgar')) return 'thumb';
+    if (n.includes('index') || n.includes('indice')) return 'index';
+    if (n.includes('middle') || n.includes('medio')) return 'middle';
+    if (n.includes('ring') || n.includes('anular')) return 'ring';
+    if (n.includes('pinky') || n.includes('little') || n.includes('menique') || n.includes('meñique')) {
+      return 'pinky';
+    }
+    return 'generic';
+  };
+
+  const isIgnoredFingerHelper = (bone: THREE.Bone, hasBoneChildren: boolean): boolean => {
+    const n = bone.name.toLowerCase();
+    if (
+      /(^|[^a-z])(twist|roll|helper|ik|target|pole|ctrl|control|weapon|attach|socket|item|shield)([^a-z]|$)/i.test(
+        bone.name
+      )
+    ) {
+      return true;
+    }
+    if (!hasBoneChildren && /(_end|_tip|_nub|\.end|\.tip|\.nub|end|tip|nub)$/i.test(n)) {
+      return true;
+    }
+    return false;
+  };
+
+  const fingerGripByBone = new Map<THREE.Bone, FingerBoneGripSpec>();
+
+  const analyzeAndRegisterHandGrip = (
+    side: 'posX' | 'negX',
+    handBone: THREE.Bone | null,
+    forearmBone: THREE.Bone | null
+  ): HandGripConfig => {
+    if (!handBone) {
+      return {
+        handBone: null,
+        hasFingerRig: false,
+        weaponGripLocal: new THREE.Vector3(),
+        shieldGripLocal: new THREE.Vector3(),
+      };
+    }
+
+    const collectChains = (): { kind: FingerKind; bones: THREE.Bone[] }[] => {
+      const chains: { kind: FingerKind; bones: THREE.Bone[] }[] = [];
+      const walk = (parentObj: THREE.Object3D, currentChain: THREE.Bone[], inheritedKind: FingerKind) => {
+        const boneKids = parentObj.children.filter((c): c is THREE.Bone => c instanceof THREE.Bone);
+        const validKids = boneKids.filter((k) => {
+          const grandKids = k.children.some((g) => g instanceof THREE.Bone);
+          return !isIgnoredFingerHelper(k, grandKids);
+        });
+        if (validKids.length === 0) {
+          if (currentChain.length > 0) {
+            chains.push({ kind: inheritedKind, bones: currentChain });
+          }
+          return;
+        }
+        if (validKids.length === 1 && parentObj !== handBone) {
+          const nextB = validKids[0];
+          const k = detectFingerKind(nextB.name);
+          const nextKind = k !== 'generic' ? k : inheritedKind;
+          walk(nextB, [...currentChain, nextB], nextKind);
+          return;
+        }
+        if (currentChain.length > 0 && parentObj !== handBone) {
+          // Reached a palm/carpal hub before splitting into individual fingers:
+          // do not fold the palm hub as a finger, recurse directly into branches
+        }
+        for (const kid of validKids) {
+          const k = detectFingerKind(kid.name);
+          const nextKind = k !== 'generic' ? k : inheritedKind;
+          walk(kid, [kid], nextKind);
+        }
+      };
+      walk(handBone, [], 'generic');
+      return chains.map((c) => {
+        const out = [...c.bones];
+        // Drop trailing Mixamo *4 zero-length tip leaf when chain has 4 bones starting at *1
+        if (out.length >= 4) {
+          const firstN = out[0].name.toLowerCase();
+          const lastN = out[out.length - 1].name.toLowerCase();
+          if (
+            !/(meta|carpal|palm)/.test(firstN) &&
+            /4$/.test(lastN) &&
+            /3$/.test(out[out.length - 2].name.toLowerCase())
+          ) {
+            out.pop();
+          }
+        }
+        return { kind: c.kind, bones: out };
+      }).filter((c) => c.bones.length > 0);
+    };
+
+    let chains = collectChains();
+    if (chains.length === 0) {
+      return {
+        handBone,
+        hasFingerRig: false,
+        weaponGripLocal: new THREE.Vector3(),
+        shieldGripLocal: new THREE.Vector3(),
+      };
+    }
+
+    handBone.updateMatrixWorld(true);
+    const handPos = new THREE.Vector3().setFromMatrixPosition(handBone.matrixWorld);
+    const armDir = new THREE.Vector3(side === 'posX' ? 1 : -1, 0, 0);
+    if (forearmBone) {
+      const fPos = new THREE.Vector3().setFromMatrixPosition(forearmBone.matrixWorld);
+      const diff = handPos.clone().sub(fPos);
+      if (diff.lengthSq() > 1e-6) armDir.copy(diff.normalize());
+    }
+
+    const firstKnuckleWorld = (bones: THREE.Bone[]): THREE.Vector3 => {
+      const b0 = bones[0];
+      if (
+        bones.length >= 2 &&
+        /(meta|carpal|palm)/i.test(b0.name)
+      ) {
+        return new THREE.Vector3().setFromMatrixPosition(bones[1].matrixWorld);
+      }
+      return new THREE.Vector3().setFromMatrixPosition(b0.matrixWorld);
+    };
+
+    // Gently straighten drooped wrists (>16 deg from forearm axis) so fist lines up cleanly
+    const preNonThumb = chains.filter((c) => c.kind !== 'thumb');
+    const preRef = preNonThumb.length > 0 ? preNonThumb : chains;
+    const preAvgKnuckle = new THREE.Vector3();
+    for (const c of preRef) preAvgKnuckle.add(firstKnuckleWorld(c.bones));
+    preAvgKnuckle.divideScalar(preRef.length);
+    const preFingerDir = preAvgKnuckle.clone().sub(handPos);
+    if (preFingerDir.lengthSq() > 1e-6) {
+      preFingerDir.normalize();
+      const cosAng = THREE.MathUtils.clamp(preFingerDir.dot(armDir), -1, 1);
+      const ang = Math.acos(cosAng);
+      if (ang > (16 * Math.PI) / 180 && ang < (120 * Math.PI) / 180) {
+        const alignAxis = new THREE.Vector3().crossVectors(preFingerDir, armDir);
+        if (alignAxis.lengthSq() > 1e-6) {
+          alignAxis.normalize();
+          const clampedAng = Math.min(ang, (42 * Math.PI) / 180);
+          const deltaW = new THREE.Quaternion().setFromAxisAngle(alignAxis, clampedAng);
+          const curHandW = new THREE.Quaternion();
+          handBone.getWorldQuaternion(curHandW);
+          const nextHandW = deltaW.multiply(curHandW);
+          if (handBone.parent) {
+            const pW = new THREE.Quaternion();
+            handBone.parent.getWorldQuaternion(pW);
+            handBone.quaternion.copy(pW.invert().multiply(nextHandW));
+          } else {
+            handBone.quaternion.copy(nextHandW);
+          }
+          handBone.updateMatrixWorld(true);
+          chains = collectChains();
+        }
+      }
+    }
+
+    const updatedHandPos = new THREE.Vector3().setFromMatrixPosition(handBone.matrixWorld);
+
+    // If finger chains have no names, identify the thumb by its shorter wrist-to-base distance along armDir
+    if (!chains.some((c) => c.kind === 'thumb') && chains.length >= 2) {
+      let bestThumbIdx = -1;
+      let bestDistAlongArm = Infinity;
+      for (let i = 0; i < chains.length; i++) {
+        const p0 = new THREE.Vector3().setFromMatrixPosition(chains[i].bones[0].matrixWorld);
+        const rel = p0.sub(updatedHandPos);
+        const along = rel.dot(armDir);
+        if (along < bestDistAlongArm) {
+          bestDistAlongArm = along;
+          bestThumbIdx = i;
+        }
+      }
+      if (bestThumbIdx >= 0) {
+        chains[bestThumbIdx].kind = 'thumb';
+      }
+    }
+
+    const nonThumb = chains.filter((c) => c.kind !== 'thumb');
+    const fingerRefChains = nonThumb.length > 0 ? nonThumb : chains;
+    const avgKnucklePos = new THREE.Vector3();
+    for (const c of fingerRefChains) avgKnucklePos.add(firstKnuckleWorld(c.bones));
+    avgKnucklePos.divideScalar(fingerRefChains.length);
+
+    const fingerDir = avgKnucklePos.clone().sub(updatedHandPos);
+    if (fingerDir.lengthSq() > 1e-6) fingerDir.normalize();
+    else fingerDir.copy(armDir);
+
+    const thumbChain = chains.find((c) => c.kind === 'thumb');
+    const indexChain =
+      chains.find((c) => c.kind === 'index') ?? (nonThumb.length > 0 ? nonThumb[0] : undefined);
+    const pinkyChain =
+      chains.find((c) => c.kind === 'pinky') ??
+      chains.find((c) => c.kind === 'ring');
+
+    let thumbSideAnchor: THREE.Vector3 | null = thumbChain
+      ? firstKnuckleWorld(thumbChain.bones)
+      : indexChain
+        ? firstKnuckleWorld(indexChain.bones)
+        : null;
+    let pinkySideAnchor: THREE.Vector3 | null = pinkyChain
+      ? firstKnuckleWorld(pinkyChain.bones)
+      : null;
+
+    if (thumbSideAnchor && !pinkySideAnchor && fingerRefChains.length >= 2) {
+      let maxOrthDistSq = -1;
+      for (const c of fingerRefChains) {
+        const p = firstKnuckleWorld(c.bones);
+        const d = p.clone().sub(thumbSideAnchor);
+        d.addScaledVector(fingerDir, -d.dot(fingerDir));
+        if (d.lengthSq() > maxOrthDistSq) {
+          maxOrthDistSq = d.lengthSq();
+          pinkySideAnchor = p;
+        }
+      }
+    }
+    if (!pinkySideAnchor && nonThumb.length >= 2) {
+      pinkySideAnchor = firstKnuckleWorld(nonThumb[nonThumb.length - 1].bones);
+    }
+
+    const acrossDir = new THREE.Vector3();
+    if (thumbSideAnchor && pinkySideAnchor) {
+      acrossDir.copy(thumbSideAnchor).sub(pinkySideAnchor);
+      acrossDir.addScaledVector(fingerDir, -acrossDir.dot(fingerDir));
+      if (acrossDir.lengthSq() > 1e-6) {
+        acrossDir.normalize();
+        if (!chains.some((c) => c.kind === 'thumb' || c.kind === 'pinky')) {
+          const forwardHint = new THREE.Vector3(0, 0.35, 0.94).normalize();
+          if (acrossDir.dot(forwardHint) < 0) acrossDir.negate();
+        }
+      }
+    }
+
+    const palmInward = new THREE.Vector3();
+    if (acrossDir.lengthSq() > 1e-6) {
+      if (side === 'posX') {
+        palmInward.crossVectors(fingerDir, acrossDir).normalize();
+      } else {
+        palmInward.crossVectors(acrossDir, fingerDir).normalize();
+      }
+    } else {
+      palmInward
+        .set(side === 'posX' ? -0.35 : 0.35, -0.85, 0.4)
+        .normalize();
+      palmInward.addScaledVector(fingerDir, -palmInward.dot(fingerDir));
+      if (palmInward.lengthSq() > 1e-6) palmInward.normalize();
+      else palmInward.set(0, -1, 0);
+      if (side === 'posX') {
+        acrossDir.crossVectors(palmInward, fingerDir).normalize();
+      } else {
+        acrossDir.crossVectors(fingerDir, palmInward).normalize();
+      }
+    }
+
+    const fallbackHingeW = new THREE.Vector3().crossVectors(fingerDir, palmInward);
+    if (fallbackHingeW.lengthSq() > 1e-6) fallbackHingeW.normalize();
+    else fallbackHingeW.set(0, 0, side === 'posX' ? -1 : 1);
+
+    const fingerScale = (kind: FingerKind): number => {
+      switch (kind) {
+        case 'index': return 0.94;
+        case 'middle': return 1.0;
+        case 'ring': return 1.04;
+        case 'pinky': return 1.08;
+        default: return 1.0;
+      }
+    };
+
+    const restWorldQ = new THREE.Quaternion();
+    const invRestWorldQ = new THREE.Quaternion();
+    const localAxis = new THREE.Vector3();
+    const localDeltaQ = new THREE.Quaternion();
+    let registeredBonesForSide = 0;
+
+    for (const chain of chains) {
+      const len = chain.bones.length;
+      const firstIsMetacarpal =
+        chain.kind !== 'thumb' &&
+        len >= 2 &&
+        (/(meta|carpal|palm)/i.test(chain.bones[0].name) ||
+          (len >= 4 &&
+            new THREE.Vector3()
+              .setFromMatrixPosition(chain.bones[0].matrixWorld)
+              .distanceTo(updatedHandPos) <
+              new THREE.Vector3()
+                .setFromMatrixPosition(chain.bones[1].matrixWorld)
+                .distanceTo(updatedHandPos) *
+                0.72));
+
+      let prevBoneDirW = fingerDir.clone();
+
+      for (let i = 0; i < len; i++) {
+        const bone = chain.bones[i];
+        const bPos = new THREE.Vector3().setFromMatrixPosition(bone.matrixWorld);
+        const boneDirW = new THREE.Vector3();
+        if (i + 1 < len) {
+          const nextPos = new THREE.Vector3().setFromMatrixPosition(chain.bones[i + 1].matrixWorld);
+          boneDirW.copy(nextPos).sub(bPos);
+        } else {
+          const leafChild = bone.children.find((c): c is THREE.Bone => c instanceof THREE.Bone);
+          if (leafChild) {
+            const nextPos = new THREE.Vector3().setFromMatrixPosition(leafChild.matrixWorld);
+            boneDirW.copy(nextPos).sub(bPos);
+          }
+        }
+        if (boneDirW.lengthSq() > 1e-7) {
+          boneDirW.normalize();
+          prevBoneDirW.copy(boneDirW);
+        } else {
+          boneDirW.copy(prevBoneDirW);
+        }
+
+        const isMeta = (i === 0 && firstIsMetacarpal) || /(meta|carpal|palm)/i.test(bone.name);
+        const phalanxIdx = firstIsMetacarpal ? Math.max(0, i - 1) : i;
+
+        let weaponAngle = 0;
+        let shieldAngle = 0;
+        const inwardTargetW = new THREE.Vector3();
+
+        if (chain.kind === 'thumb') {
+          if (isMeta) {
+            weaponAngle = 0.22;
+            shieldAngle = 0.16;
+            inwardTargetW
+              .copy(palmInward)
+              .multiplyScalar(0.6)
+              .addScaledVector(acrossDir, -0.8)
+              .normalize();
+          } else if (phalanxIdx === 0) {
+            weaponAngle = 0.56;
+            shieldAngle = 0.44;
+            inwardTargetW
+              .copy(palmInward)
+              .multiplyScalar(0.68)
+              .addScaledVector(acrossDir, -0.72)
+              .normalize();
+          } else if (phalanxIdx === 1) {
+            weaponAngle = 0.70;
+            shieldAngle = 0.55;
+            inwardTargetW
+              .copy(palmInward)
+              .multiplyScalar(0.84)
+              .addScaledVector(acrossDir, -0.48)
+              .normalize();
+          } else {
+            weaponAngle = 0.58;
+            shieldAngle = 0.46;
+            inwardTargetW
+              .copy(palmInward)
+              .multiplyScalar(0.92)
+              .addScaledVector(acrossDir, -0.3)
+              .normalize();
+          }
+        } else {
+          inwardTargetW.copy(palmInward);
+          if (isMeta) {
+            weaponAngle = 0.08;
+            shieldAngle = 0.05;
+          } else {
+            const fScale = fingerScale(chain.kind);
+            const baseAngles = [1.06, 1.28, 0.84];
+            const baseRad = baseAngles[Math.min(phalanxIdx, baseAngles.length - 1)] * fScale;
+            weaponAngle = baseRad;
+            shieldAngle = baseRad * 0.78;
+          }
+        }
+
+        const hingeW = new THREE.Vector3().crossVectors(boneDirW, inwardTargetW);
+        if (hingeW.lengthSq() > 1e-4) {
+          hingeW.normalize();
+        } else {
+          hingeW.copy(fallbackHingeW);
+        }
+
+        bone.getWorldQuaternion(restWorldQ);
+        invRestWorldQ.copy(restWorldQ).invert();
+        localAxis.copy(hingeW).applyQuaternion(invRestWorldQ).normalize();
+
+        const restLocalQ = bone.quaternion.clone();
+        localDeltaQ.setFromAxisAngle(localAxis, weaponAngle);
+        const weaponGripLocalQ = restLocalQ.clone().multiply(localDeltaQ);
+
+        localDeltaQ.setFromAxisAngle(localAxis, shieldAngle);
+        const shieldGripLocalQ = restLocalQ.clone().multiply(localDeltaQ);
+
+        fingerGripByBone.set(bone, {
+          side,
+          restLocalQ,
+          weaponGripLocalQ,
+          shieldGripLocalQ,
+        });
+        registeredBonesForSide++;
+      }
+    }
+
+    const palmSpan = THREE.MathUtils.clamp(avgKnucklePos.distanceTo(updatedHandPos), 0.04, 0.14);
+    const weaponGripWorld = updatedHandPos
+      .clone()
+      .addScaledVector(fingerDir, palmSpan * 0.74)
+      .addScaledVector(palmInward, palmSpan * 0.28);
+    const shieldGripWorld = updatedHandPos
+      .clone()
+      .addScaledVector(fingerDir, palmSpan * 0.22)
+      .addScaledVector(palmInward, -palmSpan * 0.16);
+
+    const invHandMat = handBone.matrixWorld.clone().invert();
+    const weaponGripLocal = weaponGripWorld.applyMatrix4(invHandMat);
+    const shieldGripLocal = shieldGripWorld.applyMatrix4(invHandMat);
+
+    return {
+      handBone,
+      hasFingerRig: registeredBonesForSide > 0,
+      weaponGripLocal,
+      shieldGripLocal,
+    };
+  };
+
+  const handPosXBone = roleBones.handPosX ?? roleBones.forearmPosX ?? null;
+  const handNegXBone = roleBones.handNegX ?? roleBones.forearmNegX ?? null;
+  const handGripPosX = analyzeAndRegisterHandGrip('posX', handPosXBone, roleBones.forearmPosX ?? null);
+  const handGripNegX = analyzeAndRegisterHandGrip('negX', handNegXBone, roleBones.forearmNegX ?? null);
+
+  normGroup.updateMatrixWorld(true);
+
   const orderedObjects: THREE.Object3D[] = [];
   const orderedBones: RetargetDriverState['orderedBones'] = [];
+  const mappedByBone = new Map<THREE.Bone, RetargetDriverState['orderedBones'][number]>();
   const queue: THREE.Object3D[] = [...normGroup.children];
   let glbPelvisY = 0;
 
@@ -1465,7 +1987,7 @@ function buildRetargetGlbInstance(
         if (isPelvis && glbPelvisY <= 0.01) {
           glbPelvisY = Math.max(0.2, restWorldPos.y - offsetY);
         }
-        orderedBones.push({
+        const entry = {
           bone: obj,
           parent: obj.parent,
           shaiyaBoneIdx: sb,
@@ -1473,7 +1995,9 @@ function buildRetargetGlbInstance(
           restLocalPos: obj.position.clone(),
           alignedRestWorldQ,
           restWorldPos,
-        });
+        };
+        orderedBones.push(entry);
+        mappedByBone.set(obj, entry);
       }
     }
     for (const ch of obj.children) {
@@ -1502,10 +2026,14 @@ function buildRetargetGlbInstance(
     rig,
     skinnedMeshes,
     orderedBones,
+    mappedByBone,
+    fingerGripByBone,
     orderedObjects,
     pelvisHeightScale,
-    handPosXBone: roleBones.handPosX ?? roleBones.forearmPosX ?? null,
-    handNegXBone: roleBones.handNegX ?? roleBones.forearmNegX ?? null,
+    handPosXBone,
+    handNegXBone,
+    handGripPosX,
+    handGripNegX,
   };
 
   const instance = new GlbCostumeInstance(

@@ -252,6 +252,27 @@ Al inspeccionar directamente los 8 archivos binarios de personajes (`public/shai
 
 ---
 
+## Cambio 17 — Cierre anatómico de dedos y ajuste de empuñadura para trajes `.GLB`
+
+### Causa raíz
+1. **Huesos de dedos en pose plana/abierta (`src/shaiya/glbCostumeLoader.ts`)**: `resolveRoleMappingInNormSpace()` solo retargeteaba hasta `handPosX` / `handNegX`; todos los huesos hijos de mano (pulgar, índice, corazón, anular, meñique y metacarpianos) quedaban sin actualización en cada frame, manteniendo la mano abierta mientras el arma flotaba o quedaba pegada al borde.
+2. **Anclaje único al centro de muñeca**: `syncAttachedEquipment()` posicionaba el arma usando solo el origen del hueso `hand` en lugar del hueco interno de la palma cerrada.
+
+### Solución aplicada (`src/shaiya/glbCostumeLoader.ts`)
+1. **Detección y precomputación de agarre en `buildRetargetGlbInstance()` (`analyzeAndRegisterHandGrip`)**:
+   - Recorre las cadenas de dedos bajo `handPosX` y `handNegX` (ignorando huesos auxiliares/IK/`twist`/puntas `*4`, soportando rigs Mixamo, Blender con metacarpianos y esqueletos sin nombres mediante detección geométrica), corrige muñecas caídas (`> 16°`) y calcula la dirección anatómica real hacia el interior de la palma (`palmInward`) y la oposición del pulgar.
+   - Precomputa sin asignaciones por frame las rotaciones locales `restLocalQ` (mano abierta), `weaponGripLocalQ` (puño cerrado envolvente) y `shieldGripLocalQ` (agarre firme de escudo).
+2. **Control selectivo por equipo en `updateFromChr()`**:
+   - Lee `chrEntity.getWeaponAttachmentContext()` junto con `swapWeaponHand` / `swapShieldHand`:
+     - **Sin arma**: ambas manos quedan relajadas/abiertas.
+     - **Arma sola** (espada, báculo, arco, etc.): cierra únicamente la mano que sostiene el arma; la mano libre permanece abierta.
+     - **Arma + Escudo** (`shieldClass === '19'`): cierra ambas manos (agarre completo en arma y agarre de escudo en la otra).
+     - **Doble arma** (`weaponClass === '09'` / off-hand distinto de `'19'`): cierra ambas manos con agarre completo de arma.
+3. **Centrado de empuñadura (`resolveGlbGripPosChr` + `snapMatrixHiltToGrip`)**:
+   - Encaja el punto real de empuñadura (`(0.017, 0, 0.017)` o `(0, 0, 0)` para arcos/escudos) dentro del hueco del puño cerrado del `.GLB`, conservando todos los sliders y ajustes manuales en vivo del usuario (`weaponOffset*`, `weaponRot*`, `weaponScale`, `shield*`).
+
+---
+
 ## Parte 4 — Comandos para compilar Web y APK Android
 
 ```bash
