@@ -40,6 +40,7 @@ interface StartupScreensProps {
   characters: SavedCharacter[];
   selectedCharacterId: string | null;
   networkMode?: 'online' | 'local';
+  externalError?: string | null;
   onLoginSubmit: (
     username: string,
     password: string,
@@ -302,6 +303,7 @@ export const StartupScreens: React.FC<StartupScreensProps> = ({
   characters,
   selectedCharacterId,
   networkMode = 'local',
+  externalError = null,
   onLoginSubmit,
   onOfflineLogin,
   onSelectFaction,
@@ -693,9 +695,9 @@ export const StartupScreens: React.FC<StartupScreensProps> = ({
             <span>{s.remember}</span>
           </label>
 
-          {loginError && (
+          {(loginError || externalError) && (
             <div className="space-y-1.5 bg-[#3f1414]/85 border border-[#7f2b2b] rounded px-2.5 py-2">
-              <p className="text-[11.5px] text-[#fca5a5] leading-snug">{loginError}</p>
+              <p className="text-[11.5px] text-[#fca5a5] leading-snug">{loginError || externalError}</p>
               {renderLogButtons(true)}
             </div>
           )}
@@ -833,9 +835,9 @@ export const StartupScreens: React.FC<StartupScreensProps> = ({
         </div>
 
         <div className="flex flex-col items-center gap-2 shrink-0">
-          {actionError && (
+          {(actionError || externalError) && (
             <p className="text-[11.5px] text-[#fca5a5] bg-[#3f1414]/85 border border-[#7f2b2b] rounded px-3 py-1.5">
-              {actionError}
+              {actionError || externalError}
             </p>
           )}
           <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3">
@@ -1157,9 +1159,9 @@ export const StartupScreens: React.FC<StartupScreensProps> = ({
                 )}
               </div>
 
-              {actionError && (
+              {(actionError || externalError) && (
                 <div className="space-y-1 bg-[#3f1414]/85 border border-[#7f2b2b] rounded px-2.5 py-1.5 shrink-0">
-                  <p className="text-[11px] text-[#fca5a5] leading-snug">{actionError}</p>
+                  <p className="text-[11px] text-[#fca5a5] leading-snug">{actionError || externalError}</p>
                   {renderLogButtons(true)}
                 </div>
               )}

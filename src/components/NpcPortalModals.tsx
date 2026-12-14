@@ -689,11 +689,7 @@ export const WorldMapPortalModal: React.FC<WorldMapPortalModalProps> = ({
   const enemyMarkers = markers.filter((m) => m.kind === 'enemy');
 
   const handlePortalTravelClick = (portal: PortalDef) => {
-    if (portal.destMapId != null && portal.destMapId !== mapId && onTravelMap) {
-      onTravelMap(portal.destMapId, portal.destX, portal.destZ, portal.name);
-    } else {
-      onTeleport(portal);
-    }
+    onTeleport(portal);
     onClose();
   };
 

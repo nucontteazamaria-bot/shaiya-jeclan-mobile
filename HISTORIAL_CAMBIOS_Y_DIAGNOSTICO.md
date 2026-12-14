@@ -226,6 +226,32 @@ Al inspeccionar directamente los 8 archivos binarios de personajes (`public/shai
 
 ---
 
+## Cambio 16 — Fix de transición de zona (`0x020B` -> `0x0201` -> `0x0303`), portales/GateKeeper autoritativos, social y desconexión real (`ps_game.exe`)
+
+### Causa raíz (contrastada con `ps_game.exe`)
+1. **Orden inválido de paquetes al entrar/cambiar de mapa (`0x474940` y `0x456910 CUser::ZoneEnterUserMove`)**:
+   - `scheduleZoneReenter()` enviaba `0x0303` antes de `0x0201` (en estado `3`) y podía reenviar `0x0201` hasta 6 veces tras pasar a estado `4`, provocando rechazo y cierre de socket en `ps_game.exe`.
+2. **Teletransporte optimista y GateKeeper con ID estático (`src/App.tsx`, `src/components/NpcPortalModals.tsx`)**:
+   - Los portales y el GateKeeper cambiaban el mapa local y descontaban oro inmediatamente sin esperar `0x020B` de `ps_game`, y GateKeeper enviaba `npc.npcTypeId` en lugar del `objectId` dinámico recibido en `0x0E01`.
+3. **Caída silenciosa a modo local (`src/App.tsx`)**:
+   - Al desconectarse (`onDisconnected`), fallar `enterWorld` o morir en modo Máximo (`0x0107`), la aplicación degradaba silenciosamente a `'local'` dejando el mundo simulado sin servidor.
+4. **Duelo, Alianza, Susurros y nombres `#15` (`src/net/shaiyaClient.ts`, `src/App.tsx`)**:
+   - En servidores EP5 de 8 slots, `0x0303` sitúa `charName[21]` en el offset `43` (no `70`), generando nombres `#<id>`.
+   - Invitar a **Alianza** fuera de raid enviaba `0x0B14`/`0x0B18` (descartado por `ps_game.exe` `FUN_004752b0` cuando el emisor no está en Raid); `0x1102` no contemplaba la variante EP5 `{isToTarget u8, sender[21], len u8, msg[]}`; y la presencia de peers WS paralelos capturaba invitaciones fuera de `shaiyaClient`.
+
+### Solución aplicada
+1. **`src/net/shaiyaClient.ts`**:
+   - Secuencia estricta Estado 3 -> Estado 4 en `scheduleZoneEnter` / `scheduleZoneReenter` / `confirmZoneState4`: espera la carga del mapa, envía `0x0201` **una sola vez**, cola peticiones `0x0303` (`pendingShapeIds`) y bloquea `0x0501` / acciones de juego hasta confirmar Estado 4 (`0x0E01`/`0x0E02`/`0x0201`/`0x0202`/`0x0303`/`0x0501`/settle), liberando `0x0303` solo tras pasar a Estado 4 y sin reenviar jamás `0x0201`.
+   - `extractShapeInfo()` soporta `0x0303` EP5 (8 slots, offset `43`) y EP6 (17 slots, offset `70`).
+   - Susurro `0x1102` RX/TX compatible con EP5 (ignorando ecos `isToTarget === 1`) y EP4; invitaciones de Alianza envían `0x0B02`/`0x0B09` cuando `!inServerRaid` para crear grupo previo sin descarte en `ps_game`; añadidos `sendPartyLeave()` (`0x0B05`) y `endDuel()` (`0x021C`).
+2. **`src/App.tsx`, `src/components/NpcPortalModals.tsx` y `src/components/StartupScreens.tsx`**:
+   - Portales (`0x020A`) y GateKeeper (`0x020C` usando `resolveServerNpcObjectId`) esperan confirmación real de `ps_game` (`0x020B`) en modo online sin cambiar de mapa optimista ni caer en modo local.
+   - `onDisconnected`, errores de `enterWorld` y `0x0107` / muerte en Máximo enrutan correctamente a login o selector de personaje (`character` si quedan personajes vivos, `faction` si no quedan).
+   - `remotePlayers` online prioriza `srvRemotePlayers` reales para Duelo, Alianza y Susurro exclusivamente vía `shaiyaClient`.
+   - Cambios documentados y sincronizados en ambos repositorios (`nucontteazamaria-bot/shaiya-jeclan-mobile` y `jecan22/shaiya-jeclan-mobile`).
+
+---
+
 ## Parte 4 — Comandos para compilar Web y APK Android
 
 ```bash

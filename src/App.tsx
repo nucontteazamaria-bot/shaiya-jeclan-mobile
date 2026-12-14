@@ -519,6 +519,7 @@ export default function App() {
     initialAcc.selectedCharacterId
   );
   const [networkMode, setNetworkMode] = useState<'online' | 'local'>('local');
+  const [startupExternalError, setStartupExternalError] = useState<string | null>(null);
 
   const [player, setPlayer] = useState<PlayerStats>(INITIAL_PLAYER);
   const [skills, setSkills] = useState<SkillDef[]>(INITIAL_SKILLS);
@@ -658,30 +659,27 @@ export default function App() {
     for (const rp of wsRemotePlayers) {
       wsByName.set(rp.name.toLowerCase(), rp);
     }
-    const byName = new Map<string, PlayerNetState>();
-    for (const sp of srvRemotePlayers) {
-      if (sp.mapId !== activeMapId) continue;
-      const key = sp.name.toLowerCase();
-      const wsMatch = wsByName.get(key);
-      if (wsMatch && sp.level <= 0 && wsMatch.level > 0) {
-        byName.set(key, {
-          ...sp,
-          level: wsMatch.level,
-          hp: sp.hp === 1800 && wsMatch.hp > 0 ? wsMatch.hp : sp.hp,
-          maxHp: sp.maxHp === 1800 && wsMatch.maxHp > 0 ? wsMatch.maxHp : sp.maxHp,
-        });
-      } else {
-        byName.set(key, sp);
+    if (networkMode === 'online') {
+      const byName = new Map<string, PlayerNetState>();
+      for (const sp of srvRemotePlayers) {
+        if (sp.mapId !== activeMapId) continue;
+        const key = sp.name.toLowerCase();
+        const wsMatch = wsByName.get(key);
+        if (wsMatch && sp.level <= 0 && wsMatch.level > 0) {
+          byName.set(key, {
+            ...sp,
+            level: wsMatch.level,
+            hp: sp.hp === 1800 && wsMatch.hp > 0 ? wsMatch.hp : sp.hp,
+            maxHp: sp.maxHp === 1800 && wsMatch.maxHp > 0 ? wsMatch.maxHp : sp.maxHp,
+          });
+        } else {
+          byName.set(key, sp);
+        }
       }
+      return Array.from(byName.values());
     }
-    for (const rp of wsRemotePlayers) {
-      const key = rp.name.toLowerCase();
-      if (!byName.has(key)) {
-        byName.set(key, rp);
-      }
-    }
-    return Array.from(byName.values());
-  }, [activeMapId, srvRemotePlayers, wsRemotePlayers]);
+    return wsRemotePlayers.filter((rp) => rp.mapId === activeMapId);
+  }, [activeMapId, networkMode, srvRemotePlayers, wsRemotePlayers]);
   const [allOnlinePlayers, setAllOnlinePlayers] = useState<WorldRosterPlayer[]>([]);
   const [pvpWsConnected, setPvpWsConnected] = useState<boolean>(false);
   const [selectedRemotePlayerId, setSelectedRemotePlayerId] = useState<string | null>(null);
@@ -757,7 +755,15 @@ export default function App() {
   const duelResultTimerRef = useRef<number | null>(null);
   const pendingDuelTimerRef = useRef<number | null>(null);
   const pendingPartyTimerRef = useRef<number | null>(null);
-  const travelRef = useRef<(destMapId: number, x?: number, z?: number, label?: string) => void>(() => {});
+  const travelRef = useRef<
+    (
+      destMapId: number,
+      x?: number,
+      z?: number,
+      label?: string,
+      opts?: { fromServer?: boolean }
+    ) => void
+  >(() => {});
   networkModeRef.current = networkMode;
   stageRef.current = stage;
   activeMapIdRef.current = activeMapId;
@@ -1028,7 +1034,73 @@ export default function App() {
           window.clearTimeout(townRecallTimerRef.current);
           townRecallTimerRef.current = null;
         }
-        travelRef.current(dest.mapId, dest.x, dest.z);
+        setPlayerDead(false);
+        travelRef.current(dest.mapId, dest.x, dest.z, undefined, { fromServer: true });
+      },
+      onPortalError: (_portalIdx, code) => {
+        sfx.playError();
+        appendChat(
+          'sistema',
+          L(
+            `El portal rechazó el viaje (código ${code}: verifica facción, nivel o distancia).`,
+            `Portal rejected travel (code ${code}: check faction, level or distance).`,
+            `Portalul a respins călătoria (cod ${code}).`
+          ),
+          '#f87171'
+        );
+      },
+      onGateKeeperResult: (ok) => {
+        if (!ok) {
+          sfx.playError();
+          appendChat(
+            'sistema',
+            L(
+              'El GateKeeper rechazó el teletransporte (oro insuficiente, distancia o destino inválido).',
+              'GateKeeper rejected teleport (insufficient gold, distance or invalid destination).',
+              'GateKeeper a respins teleportarea.'
+            ),
+            '#f87171'
+          );
+        }
+      },
+      onReturnToCharSelect: (reason, serverChars) => {
+        setPlayerDead(false);
+        setAutoMoveMode('none');
+        setAutoCombatActive(false);
+        setAutoCombatConfigOpen(false);
+        setActiveNpc(null);
+        setPortalModalState({ open: false, activePortalId: null });
+        setActiveDuel(null);
+        setIncomingDuelInvite(null);
+        setPendingOutgoingDuelTarget(null);
+        setPartyState(null);
+        setIncomingPartyInvite(null);
+        setPendingOutgoingPartyTarget(null);
+        setSelectedRemotePlayerId(null);
+        setCharacters(serverChars);
+        sfx.startMenuMusic('bgm_select01');
+        if (reason === 'death_ultimate') {
+          setStartupExternalError(
+            serverChars.length > 0
+              ? L(
+                  'Tu personaje ha muerto y el servidor te devolvió a selección de personajes.',
+                  'Your character died and the server returned you to character selection.',
+                  'Personajul tău a murit și serverul te-a întors la selecția de personaje.'
+                )
+              : L(
+                  'No quedan personajes vivos en esta cuenta. Elige facción y crea uno nuevo.',
+                  'No living characters remain on this account. Choose a faction and create a new one.',
+                  'Nu mai există personaje în viață. Alege o facțiune și creează unul nou.'
+                )
+          );
+        }
+        if (serverChars.length > 0) {
+          setSelectedCharacterId(serverChars[0].id);
+          setStage('character');
+        } else {
+          setSelectedCharacterId(null);
+          setStage('faction');
+        }
       },
       onStatsSync: (patch) => {
         setPlayer((p) => ({
@@ -1419,12 +1491,36 @@ export default function App() {
         networkModeRef.current = 'local';
         setNetworkMode('local');
         setSrvRemotePlayers([]);
+        setWsRemotePlayers([]);
+        setActiveNpc(null);
+        setPortalModalState({ open: false, activePortalId: null });
+        setActiveDuel(null);
+        setIncomingDuelInvite(null);
+        setPendingOutgoingDuelTarget(null);
+        setPartyState(null);
+        setIncomingPartyInvite(null);
+        setPendingOutgoingPartyTarget(null);
+        setSelectedRemotePlayerId(null);
+        setAutoMoveMode('none');
+        setAutoCombatActive(false);
+        setPlayerDead(false);
         setPlayer((p) => (p.server.startsWith('Shaiya ') ? { ...p, server: 'Shaiya JeClan (Local)' } : p));
+        if (wasOnline) {
+          const msg = L(
+            `Se perdió la conexión con el servidor (${reason}). Inicia sesión nuevamente.`,
+            `Connection to server lost (${reason}). Please log in again.`,
+            `Conexiunea cu serverul a fost pierdută (${reason}). Autentifică-te din nou.`
+          );
+          setStartupExternalError(msg);
+          if (stageRef.current === 'world') {
+            sfx.startMenuMusic('bgm_login001');
+            setStage('login');
+          }
+          return;
+        }
         appendChat(
           'sistema',
-          wasOnline
-            ? `[Shaiya Net] Conexión online interrumpida: ${reason}. Comprueba que ps_game esté activo en el servidor.`
-            : formatUiText(langRef.current, 'msg.netDisconnected', { reason }),
+          formatUiText(langRef.current, 'msg.netDisconnected', { reason }),
           '#fca5a5'
         );
       },
@@ -1538,7 +1634,12 @@ export default function App() {
         const n = Number(target.id.slice(4));
         if (Number.isFinite(n) && n > 0) return n;
       }
-      const cleanName = (target.name ?? '').trim().toLowerCase();
+      const rawName = (target.name ?? '').trim();
+      if (rawName.startsWith('#')) {
+        const n = Number(rawName.slice(1));
+        if (Number.isFinite(n) && n > 0) return n;
+      }
+      const cleanName = rawName.toLowerCase();
       if (cleanName) {
         const srvMatch = srvRemotePlayers.find((p) => p.name.toLowerCase() === cleanName);
         if (srvMatch?.id.startsWith('srv-')) {
@@ -1553,31 +1654,46 @@ export default function App() {
 
   const dispatchPartyInvite = useCallback(
     (target: { id: string; name: string }, isAlliance: boolean) => {
-      const wsPeer = findWsPeerForTarget(target);
-      let sentServer = false;
+      let sentOk = false;
       if (networkMode === 'online') {
         const charId = resolveServerCharNumId(target);
-        sentServer = shaiyaClient.sendPartyInvite({
+        sentOk = shaiyaClient.sendPartyInvite({
           charId: charId || undefined,
           targetName: target.name,
           isAlliance,
         });
-      }
-      if (wsPeer && pvpClient.isConnected()) {
-        pvpClient.sendPartyInvite(wsPeer.id, isAlliance);
-      }
-      if (!sentServer && !wsPeer) {
-        sfx.playError();
-        appendChat(
-          'sistema',
-          L(
-            `No se pudo enviar invitación a ${target.name} (sin conexión al servidor).`,
-            `Could not send invite to ${target.name} (not connected).`,
-            `Nu s-a putut trimite invitația către ${target.name}.`
-          ),
-          '#fca5a5'
-        );
-        return;
+        if (!sentOk) {
+          sfx.playError();
+          appendChat(
+            'sistema',
+            L(
+              `No se pudo enviar invitación a ${target.name} (verifica que esté conectado o espera 1s al servidor).`,
+              `Could not send invite to ${target.name} (verify online status or wait 1s).`,
+              `Nu s-a putut trimite invitația către ${target.name}.`
+            ),
+            '#fca5a5'
+          );
+          return;
+        }
+      } else {
+        const wsPeer = findWsPeerForTarget(target);
+        if (wsPeer && pvpClient.isConnected()) {
+          pvpClient.sendPartyInvite(wsPeer.id, isAlliance);
+          sentOk = true;
+        }
+        if (!sentOk) {
+          sfx.playError();
+          appendChat(
+            'sistema',
+            L(
+              `No se pudo enviar invitación a ${target.name} (sin conexión al servidor).`,
+              `Could not send invite to ${target.name} (not connected).`,
+              `Nu s-a putut trimite invitația către ${target.name}.`
+            ),
+            '#fca5a5'
+          );
+          return;
+        }
       }
       setPendingOutgoingPartyTarget({ targetId: target.id, targetName: target.name });
       if (pendingPartyTimerRef.current) window.clearTimeout(pendingPartyTimerRef.current);
@@ -1585,7 +1701,7 @@ export default function App() {
         pendingPartyTimerRef.current = null;
         setPendingOutgoingPartyTarget((cur) => (cur?.targetId === target.id ? null : cur));
       }, 30_000);
-      if (sentServer) {
+      if (networkMode === 'online') {
         appendChat(
           'grupo',
           isAlliance
@@ -1605,29 +1721,44 @@ export default function App() {
   const dispatchDuelInvite = useCallback(
     (target: { id: string; name: string; dead?: boolean }) => {
       if (target.dead) return;
-      const wsPeer = findWsPeerForTarget(target);
-      let sentServer = false;
+      let sentOk = false;
       if (networkMode === 'online') {
         const charId = resolveServerCharNumId(target);
         if (charId > 0) {
-          sentServer = shaiyaClient.sendDuelInvite(charId, target.name);
+          sentOk = shaiyaClient.sendDuelInvite(charId, target.name);
         }
-      }
-      if (wsPeer && pvpClient.isConnected()) {
-        pvpClient.sendDuelInvite(wsPeer.id);
-      }
-      if (!sentServer && !wsPeer) {
-        sfx.playError();
-        appendChat(
-          'sistema',
-          L(
-            `${target.name} debe estar visible en el mismo mapa para retarlo a combate.`,
-            `${target.name} must be nearby on the same map to duel.`,
-            `${target.name} trebuie să fie pe aceeași hartă pentru duel.`
-          ),
-          '#fca5a5'
-        );
-        return;
+        if (!sentOk) {
+          sfx.playError();
+          appendChat(
+            'sistema',
+            L(
+              `${target.name} debe estar visible en el mismo mapa para retarlo a combate.`,
+              `${target.name} must be nearby on the same map to duel.`,
+              `${target.name} trebuie să fie pe aceeași hartă pentru duel.`
+            ),
+            '#fca5a5'
+          );
+          return;
+        }
+      } else {
+        const wsPeer = findWsPeerForTarget(target);
+        if (wsPeer && pvpClient.isConnected()) {
+          pvpClient.sendDuelInvite(wsPeer.id);
+          sentOk = true;
+        }
+        if (!sentOk) {
+          sfx.playError();
+          appendChat(
+            'sistema',
+            L(
+              `${target.name} debe estar visible en el mismo mapa para retarlo a combate.`,
+              `${target.name} must be nearby on the same map to duel.`,
+              `${target.name} trebuie să fie pe aceeași hartă pentru duel.`
+            ),
+            '#fca5a5'
+          );
+          return;
+        }
       }
       setPendingOutgoingDuelTarget({ targetId: target.id, targetName: target.name });
       if (pendingDuelTimerRef.current) window.clearTimeout(pendingDuelTimerRef.current);
@@ -1635,7 +1766,7 @@ export default function App() {
         pendingDuelTimerRef.current = null;
         setPendingOutgoingDuelTarget((cur) => (cur?.targetId === target.id ? null : cur));
       }, 30_000);
-      if (sentServer) {
+      if (networkMode === 'online') {
         appendChat(
           'sistema',
           formatUiText(langRef.current, 'msg.duelInviteSent', { name: target.name }),
@@ -1651,36 +1782,45 @@ export default function App() {
       const trimmed = rawMessage.trim();
       const cleanName = target.name.trim();
       if (!trimmed || !cleanName) return false;
-      const wsPeer = findWsPeerForTarget(target);
-      let sentServer = false;
       if (networkMode === 'online') {
-        sentServer = shaiyaClient.sendWhisper(cleanName, trimmed);
-      }
-      if (wsPeer && pvpClient.isConnected()) {
-        pvpClient.sendWorldChat('whisper', trimmed, wsPeer.id);
-      }
-      if (!sentServer && !wsPeer) {
-        sfx.playError();
-        appendChat(
-          'sistema',
-          L(
-            `No se pudo susurrar a ${cleanName}.`,
-            `Could not whisper ${cleanName}.`,
-            `Nu s-a putut șopti lui ${cleanName}.`
-          ),
-          '#fca5a5'
-        );
-        return false;
-      }
-      if (sentServer) {
+        const sentServer = shaiyaClient.sendWhisper(cleanName, trimmed);
+        if (!sentServer) {
+          sfx.playError();
+          appendChat(
+            'sistema',
+            L(
+              `No se pudo susurrar a ${cleanName} (espera que el servidor resuelva su nombre).`,
+              `Could not whisper ${cleanName} (waiting for character name).`,
+              `Nu s-a putut șopti lui ${cleanName}.`
+            ),
+            '#fca5a5'
+          );
+          return false;
+        }
         appendChat(
           'normal',
           `[${formatUiText(langRef.current, 'world.btnWhisper')}] ${trimmed}`,
           '#f472b6',
           formatUiText(langRef.current, 'msg.whisperTo', { name: cleanName })
         );
+        return true;
       }
-      return true;
+      const wsPeer = findWsPeerForTarget(target);
+      if (wsPeer && pvpClient.isConnected()) {
+        pvpClient.sendWorldChat('whisper', trimmed, wsPeer.id);
+        return true;
+      }
+      sfx.playError();
+      appendChat(
+        'sistema',
+        L(
+          `No se pudo susurrar a ${cleanName}.`,
+          `Could not whisper ${cleanName}.`,
+          `Nu s-a putut șopti lui ${cleanName}.`
+        ),
+        '#fca5a5'
+      );
+      return false;
     },
     [L, appendChat, findWsPeerForTarget, networkMode]
   );
@@ -3816,15 +3956,37 @@ export default function App() {
   };
 
   const handleTravelToMap = useCallback(
-    (destMapId: number, x?: number, z?: number, label?: string) => {
+    (
+      destMapId: number,
+      x?: number,
+      z?: number,
+      label?: string,
+      opts?: { fromServer?: boolean }
+    ) => {
+      if (networkModeRef.current === 'online' && !opts?.fromServer) {
+        sfx.playError();
+        appendChat(
+          'sistema',
+          L(
+            'En modo online usa un Portal, un GateKeeper o /town para cambiar de mapa.',
+            'In online mode use a Portal, GateKeeper or /town to change maps.',
+            'În modul online folosește un Portal, GateKeeper sau /town.'
+          ),
+          '#fca5a5'
+        );
+        return;
+      }
       const cfg = getMapConfig(destMapId);
       const tx = x ?? cfg.spawnX;
       const tz = z ?? cfg.spawnZ;
+      const mapChanged = cfg.id !== activeMapIdRef.current;
       sfx.playSpellCast();
       setSelectedMobId(null);
       setSelectedRemotePlayerId(null);
       setWsRemotePlayers([]);
-      setSrvRemotePlayers([]);
+      if (mapChanged) {
+        setSrvRemotePlayers([]);
+      }
       setActiveNpc(null);
       setPortalModalState({ open: false, activePortalId: null });
       liveWorldPosRef.current = { x: tx, y: 0, z: tz, yaw: 0.4, mapId: cfg.id };
@@ -3849,7 +4011,7 @@ export default function App() {
         '#c084fc'
       );
     },
-    [appendChat]
+    [L, appendChat]
   );
   travelRef.current = handleTravelToMap;
 
@@ -3866,8 +4028,31 @@ export default function App() {
 
       setPlayersPanelOpen(false);
       setSelectedMobId(null);
-      setSelectedRemotePlayerId(target.id);
+      if (destMapId === activeMapId) {
+        setSelectedRemotePlayerId(target.id);
+      }
 
+      if (networkModeRef.current === 'online') {
+        const mapLoc = translateMapName(destCfg.name, langRef.current);
+        appendChat(
+          'sistema',
+          destMapId === activeMapId
+            ? L(
+                `${target.name} está seleccionado en tu mapa (${Math.round(baseX)}, ${Math.round(baseZ)}).`,
+                `${target.name} is selected on your map.`,
+                `${target.name} este selectat pe harta ta.`
+              )
+            : L(
+                `${target.name} está en ${mapLoc}. Viaja por un Portal o GateKeeper para reunirte.`,
+                `${target.name} is in ${mapLoc}. Travel via a Portal or GateKeeper to join.`,
+                `${target.name} este în ${mapLoc}. Folosește un Portal sau GateKeeper.`
+              ),
+          '#93c5fd'
+        );
+        return;
+      }
+
+      setSelectedRemotePlayerId(target.id);
       const mapLoc = translateMapName(destCfg.name, langRef.current);
       appendChat(
         'sistema',
@@ -3882,16 +4067,57 @@ export default function App() {
         handleTravelToMap(destMapId, nearX, nearZ, target.name);
       }
     },
-    [activeMapId, allOnlinePlayers, appendChat, handleTravelToMap, remotePlayers]
+    [L, activeMapId, allOnlinePlayers, appendChat, handleTravelToMap, remotePlayers]
   );
 
   const handleTeleportPortal = (portal: PortalDef) => {
     const pLoc = translatePortal(portal, langRef.current);
     if (networkMode === 'online') {
-      const pIdx = getPortalsForMap(activeMapId).findIndex((p) => p.id === portal.id);
-      if (pIdx >= 0) {
-        shaiyaClient.sendPortalUse(pIdx);
+      const dist = Math.hypot(
+        portal.x - liveWorldPosRef.current.x,
+        portal.z - liveWorldPosRef.current.z
+      );
+      if (dist > 38) {
+        sfx.playError();
+        appendChat(
+          'sistema',
+          L(
+            `Acércate más al portal ${pLoc.name} (estás a ${Math.round(dist)}m, máx. 38m).`,
+            `Move closer to portal ${pLoc.name} (${Math.round(dist)}m away, max 38m).`,
+            `Apropie-te de portalul ${pLoc.name} (dist. ${Math.round(dist)}m).`
+          ),
+          '#fca5a5'
+        );
+        return;
       }
+      const idMatch = portal.id.match(/^p_\d+_(\d+)/);
+      const pIdx = idMatch
+        ? Number(idMatch[1])
+        : getPortalsForMap(activeMapId).findIndex((p) => p.id === portal.id);
+      if (pIdx < 0 || !shaiyaClient.sendPortalUse(pIdx)) {
+        sfx.playError();
+        appendChat(
+          'sistema',
+          L(
+            'Espera un momento a que el servidor confirme la zona antes de usar el portal.',
+            'Wait a moment for the server to finish zone sync before using the portal.',
+            'Așteaptă confirmarea zonei înainte de a folosi portalul.'
+          ),
+          '#fca5a5'
+        );
+        return;
+      }
+      setPortalModalState({ open: false, activePortalId: null });
+      appendChat(
+        'sistema',
+        L(
+          `Solicitando viaje por ${pLoc.name} al servidor...`,
+          `Requesting travel through ${pLoc.name} from server...`,
+          `Se solicită călătoria prin ${pLoc.name}...`
+        ),
+        '#c084fc'
+      );
+      return;
     }
     if (portal.destMapId != null && portal.destMapId !== activeMapId) {
       handleTravelToMap(portal.destMapId, portal.destX, portal.destZ, pLoc.name);
@@ -3916,11 +4142,71 @@ export default function App() {
       );
       return;
     }
+    if (networkMode === 'online') {
+      const dist = Math.hypot(
+        npc.x - liveWorldPosRef.current.x,
+        npc.z - liveWorldPosRef.current.z
+      );
+      if (dist > 28) {
+        sfx.playError();
+        appendChat(
+          'sistema',
+          L(
+            `Acércate más a ${npc.name} para viajar (${Math.round(dist)}m, máx. 28m).`,
+            `Move closer to ${npc.name} to travel (${Math.round(dist)}m, max 28m).`,
+            `Apropie-te de ${npc.name} pentru a călători.`
+          ),
+          '#fca5a5'
+        );
+        return;
+      }
+      const npcObjectId = shaiyaClient.resolveServerNpcObjectId(
+        npc.npcType ?? 2,
+        npc.npcTypeId,
+        npc.x,
+        npc.z
+      );
+      if (!npcObjectId) {
+        sfx.playError();
+        appendChat(
+          'sistema',
+          L(
+            `El servidor aún no ha registrado el ID de ${npc.name}; acércate un paso e inténtalo de nuevo.`,
+            `Server hasn't registered ${npc.name}'s ID yet; step closer and try again.`,
+            `Serverul nu a trimis încă ID-ul pentru ${npc.name}.`
+          ),
+          '#fca5a5'
+        );
+        return;
+      }
+      const sent = shaiyaClient.sendGateKeeperTeleport(npcObjectId, dest.origIdx);
+      if (!sent) {
+        sfx.playError();
+        appendChat(
+          'sistema',
+          L(
+            'Espera un momento a que el servidor confirme la zona actual.',
+            'Wait for the server to confirm the current zone first.',
+            'Așteaptă confirmarea zonei actuale.'
+          ),
+          '#fca5a5'
+        );
+        return;
+      }
+      setActiveNpc(null);
+      appendChat(
+        'sistema',
+        L(
+          `Solicitando viaje a ${translateMapName(dest.name, langRef.current)} al servidor...`,
+          `Requesting travel to ${translateMapName(dest.name, langRef.current)} from server...`,
+          `Se solicită călătoria spre ${translateMapName(dest.name, langRef.current)}...`
+        ),
+        '#c084fc'
+      );
+      return;
+    }
     if (dest.cost > 0) {
       setPlayer((p) => ({ ...p, gold: Math.max(0, p.gold - dest.cost) }));
-    }
-    if (networkMode === 'online') {
-      shaiyaClient.sendGateKeeperTeleport(npc.npcTypeId ?? 1, dest.origIdx);
     }
     const destCfg = getMapConfig(dest.mapId);
     const centeredX = dest.x === 0 && dest.z === 0 ? destCfg.spawnX : dest.x - destCfg.hHalf;
@@ -4261,19 +4547,61 @@ export default function App() {
     }
   }, [playerDead]);
 
-  const handleExitToCharacterSelect = () => {
+  const handleExitToCharacterSelect = async (diedUltimate = false) => {
     sfx.playUiClick();
-    const wasDead = playerDead;
+    const wasDead = playerDead || diedUltimate;
     setPlayerDead(false);
     setAutoMoveMode('none');
     setAutoCombatActive(false);
     setAutoCombatConfigOpen(false);
     setActiveNpc(null);
     setPortalModalState({ open: false, activePortalId: null });
+    setActiveDuel(null);
+    setIncomingDuelInvite(null);
+    setPendingOutgoingDuelTarget(null);
+    setPartyState(null);
+    setIncomingPartyInvite(null);
+    setPendingOutgoingPartyTarget(null);
+    setSelectedRemotePlayerId(null);
+
     if (networkModeRef.current === 'online' || shaiyaClient.hasActiveSession) {
-      void shaiyaClient.returnToCharacterSelect(wasDead).catch(() => {});
+      try {
+        await shaiyaClient.returnToCharacterSelect(wasDead);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Sesión desconectada.';
+        setStartupExternalError(msg);
+        networkModeRef.current = 'local';
+        setNetworkMode('local');
+        sfx.startMenuMusic('bgm_login001');
+        setStage('login');
+        return;
+      }
+      const srvChars = shaiyaClient.currentSession?.characters ?? [];
+      setCharacters(srvChars);
+      sfx.startMenuMusic('bgm_select01');
+      if (srvChars.length > 0) {
+        setSelectedCharacterId(srvChars[0].id);
+        setStage('character');
+      } else {
+        setSelectedCharacterId(null);
+        setStage('faction');
+      }
+      return;
     }
+
     sfx.startMenuMusic('bgm_select01');
+    if (diedUltimate && activeSavedChar) {
+      const remaining = characters.filter((c) => c.id !== activeSavedChar.id);
+      setCharacters(remaining);
+      if (remaining.length > 0) {
+        setSelectedCharacterId(remaining[0].id);
+        setStage('character');
+      } else {
+        setSelectedCharacterId(null);
+        setStage('faction');
+      }
+      return;
+    }
     setStage('character');
   };
 
@@ -4285,6 +4613,7 @@ export default function App() {
     void shaiyaClient.disconnect();
     networkModeRef.current = 'local';
     setNetworkMode('local');
+    setStartupExternalError(null);
     setActiveNpc(null);
     setPortalModalState({ open: false, activePortalId: null });
     setWindowStates(INITIAL_WINDOWS);
@@ -4352,7 +4681,9 @@ export default function App() {
       return;
     }
     if (cmd === '/lago' || cmd === '/agua' || cmd === '/rio') {
-      if (activeMapId !== 1) {
+      if (networkMode === 'online') {
+        handleTravelToMap(1, -216, 396, 'Río de Etain');
+      } else if (activeMapId !== 1) {
         handleTravelToMap(1, -216, 396, 'Río de Etain');
       } else {
         bridgeRef.current?.teleportTo(-216, 396);
@@ -4361,7 +4692,9 @@ export default function App() {
       return;
     }
     if (cmd === '/cascada') {
-      if (activeMapId !== 1) {
+      if (networkMode === 'online') {
+        handleTravelToMap(1, 108, 774, 'Cascada Oriental');
+      } else if (activeMapId !== 1) {
         handleTravelToMap(1, 108, 774, 'Cascada Oriental');
       } else {
         bridgeRef.current?.teleportTo(108, 774);
@@ -4370,7 +4703,9 @@ export default function App() {
       return;
     }
     if (cmd === '/inicio' || cmd === '/apulune') {
-      if (activeMapId !== 1) {
+      if (networkMode === 'online') {
+        executeTownRecall();
+      } else if (activeMapId !== 1) {
         handleTravelToMap(1, -205, 510, 'Beika');
       } else {
         bridgeRef.current?.teleportTo(-205, 510);
@@ -4379,7 +4714,7 @@ export default function App() {
       return;
     }
     if (cmd === '/personaje') {
-      setStage('character');
+      void handleExitToCharacterSelect();
       return;
     }
     if (cmd === '/clear') {
@@ -5267,7 +5602,9 @@ export default function App() {
           characters={characters}
           selectedCharacterId={selectedCharacterId}
           networkMode={networkMode}
+          externalError={startupExternalError}
           onLoginSubmit={async (username, password, _remember, endpoint: ShaiyaEndpointConfig) => {
+            setStartupExternalError(null);
             const session = await shaiyaClient.connectAndLogin(username, password, endpoint);
             networkModeRef.current = 'online';
             setNetworkMode('online');
@@ -5278,6 +5615,7 @@ export default function App() {
             setStage(session.faction ? 'character' : 'faction');
           }}
           onOfflineLogin={(username) => {
+            setStartupExternalError(null);
             const localAcc = loadStoredAccount();
             networkModeRef.current = 'local';
             setNetworkMode('local');
@@ -5288,6 +5626,7 @@ export default function App() {
             setStage(localAcc.chosenFaction ? 'character' : 'faction');
           }}
           onSelectFaction={async (faction) => {
+            setStartupExternalError(null);
             if (networkMode === 'online') {
               await shaiyaClient.selectFaction(faction);
             }
@@ -5376,26 +5715,20 @@ export default function App() {
             void shaiyaClient.disconnect();
             networkModeRef.current = 'local';
             setNetworkMode('local');
+            setStartupExternalError(null);
             setStage('login');
           }}
           onEnterWorld={async () => {
-            let enterWorldErrMsg: string | null = null;
+            setStartupExternalError(null);
             if (activeSavedChar) {
               // Apply base class visuals/skills BEFORE enterWorld so 0x0105/0x0106/0x0521/0x0526 from ps_game
               // are never overwritten afterward.
               applyCharacterToPlayer(activeSavedChar);
               const isOnlineSession = networkModeRef.current === 'online' || shaiyaClient.hasActiveSession;
               if (isOnlineSession) {
-                try {
-                  await shaiyaClient.enterWorld(activeSavedChar.id, activeSavedChar.serverCharId);
-                  networkModeRef.current = 'online';
-                  setNetworkMode('online');
-                } catch (err) {
-                  console.warn('Online enterWorld failed:', err);
-                  networkModeRef.current = 'local';
-                  setNetworkMode('local');
-                  enterWorldErrMsg = `[Shaiya Net] Error al entrar al mundo online (${err instanceof Error ? err.message : 'timeout'}). Comprueba que ps_game esté activo en el servidor.`;
-                }
+                await shaiyaClient.enterWorld(activeSavedChar.id, activeSavedChar.serverCharId);
+                networkModeRef.current = 'online';
+                setNetworkMode('online');
               }
               const startMapId =
                 activeSavedChar.mapId && activeSavedChar.mapId > 0
@@ -5426,39 +5759,26 @@ export default function App() {
                 seq: (prev?.seq ?? 0) + 1,
               }));
 
-              const srvLabel =
-                isOnlineSession && !enterWorldErrMsg
-                  ? `Shaiya ${shaiyaClient.getEndpoint().host}`
-                  : 'Shaiya JeClan (Local)';
+              const srvLabel = isOnlineSession
+                ? `Shaiya ${shaiyaClient.getEndpoint().host}`
+                : 'Shaiya JeClan (Local)';
               setPlayer((p) => ({ ...p, server: srvLabel }));
               setChatMessages([
                 {
                   id: `welcome-${Date.now()}`,
                   channel: 'sistema',
-                  text:
-                    isOnlineSession && !enterWorldErrMsg
-                      ? `[${shaiyaClient.getEndpoint().host}] ${formatUiText(langRef.current, 'msg.welcomeWorld', {
-                          map: translateMapName(startMapCfg.name, langRef.current),
-                          name: activeSavedChar.name,
-                        })}`
-                      : `[Shaiya JeClan] ${formatUiText(langRef.current, 'msg.welcomeWorld', {
-                          map: translateMapName(startMapCfg.name, langRef.current),
-                          name: activeSavedChar.name,
-                        })}`,
+                  text: isOnlineSession
+                    ? `[${shaiyaClient.getEndpoint().host}] ${formatUiText(langRef.current, 'msg.welcomeWorld', {
+                        map: translateMapName(startMapCfg.name, langRef.current),
+                        name: activeSavedChar.name,
+                      })}`
+                    : `[Shaiya JeClan] ${formatUiText(langRef.current, 'msg.welcomeWorld', {
+                        map: translateMapName(startMapCfg.name, langRef.current),
+                        name: activeSavedChar.name,
+                      })}`,
                   color: '#d9d9d9',
                   timestamp: '16:25',
                 },
-                ...(enterWorldErrMsg
-                  ? [
-                      {
-                        id: `net-err-${Date.now()}`,
-                        channel: 'sistema' as const,
-                        text: enterWorldErrMsg,
-                        color: '#fca5a5',
-                        timestamp: '16:25',
-                      },
-                    ]
-                  : []),
                 ...INITIAL_CHAT.slice(1),
               ]);
             }
@@ -5537,7 +5857,11 @@ export default function App() {
                           type="button"
                           onClick={() => {
                             sfx.playUiClick();
-                            pvpClient.sendPartyLeave();
+                            if (networkMode === 'online') {
+                              shaiyaClient.sendPartyLeave();
+                            } else {
+                              pvpClient.sendPartyLeave();
+                            }
                             setPartyState(null);
                           }}
                           className="text-[9px] px-1.5 py-0.5 rounded bg-[#3b1515] border border-[#7f1d1d] text-[#fecaca] hover:bg-[#521b1b]"
@@ -5708,35 +6032,36 @@ export default function App() {
                   >
                     {L('Mapa / Portales', 'Map / Portals', 'Hartă / Portaluri')}
                   </button>
-                  {activeMapId === 1 ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        sfx.playUiClick();
-                        bridgeRef.current?.teleportTo(-216, 396);
-                      }}
-                      className="text-[9.5px] lg:text-[10px] px-1.5 lg:px-2 py-0.5 lg:py-1 rounded bg-black/70 border border-[#6e562b] text-[#bae6fd] hover:border-[#38bdf8] whitespace-nowrap"
-                      title={L(
-                        'Ir al río de Bosque Ráfaga para nadar',
-                        'Go to Gliter Forest river to swim',
-                        'Mergi la râul din Pădurea Rafală pentru a înota'
-                      )}
-                    >
-                      {L('Río', 'River', 'Râu')}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        sfx.playUiClick();
-                        handleTravelToMap(1, -205, 510, translateMapName('Beika', lang));
-                      }}
-                      className="text-[9.5px] lg:text-[10px] px-1.5 lg:px-2 py-0.5 lg:py-1 rounded bg-black/70 border border-[#6e562b] text-[#fde68a] hover:border-[#f4c553] whitespace-nowrap"
-                      title={L('Volver a Beika (Mapa 1)', 'Return to Beika (Map 1)', 'Întoarce-te la Beika (Harta 1)')}
-                    >
-                      Beika
-                    </button>
-                  )}
+                  {networkMode === 'local' &&
+                    (activeMapId === 1 ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sfx.playUiClick();
+                          bridgeRef.current?.teleportTo(-216, 396);
+                        }}
+                        className="text-[9.5px] lg:text-[10px] px-1.5 lg:px-2 py-0.5 lg:py-1 rounded bg-black/70 border border-[#6e562b] text-[#bae6fd] hover:border-[#38bdf8] whitespace-nowrap"
+                        title={L(
+                          'Ir al río de Bosque Ráfaga para nadar',
+                          'Go to Gliter Forest river to swim',
+                          'Mergi la râul din Pădurea Rafală pentru a înota'
+                        )}
+                      >
+                        {L('Río', 'River', 'Râu')}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sfx.playUiClick();
+                          handleTravelToMap(1, -205, 510, translateMapName('Beika', lang));
+                        }}
+                        className="text-[9.5px] lg:text-[10px] px-1.5 lg:px-2 py-0.5 lg:py-1 rounded bg-black/70 border border-[#6e562b] text-[#fde68a] hover:border-[#f4c553] whitespace-nowrap"
+                        title={L('Volver a Beika (Mapa 1)', 'Return to Beika (Map 1)', 'Întoarce-te la Beika (Harta 1)')}
+                      >
+                        Beika
+                      </button>
+                    ))}
                 </div>
 
                 {/* Auto-Attack Toggle & Sequence Config (below Minimap, above Mount) */}
@@ -6094,7 +6419,7 @@ export default function App() {
                       onClick={() => {
                         sfx.playUiClick();
                         if (activeDuel.duelId.startsWith('srv-') && networkMode === 'online') {
-                          shaiyaClient.respondDuelInvite(false);
+                          shaiyaClient.endDuel();
                           setActiveDuel(null);
                         } else {
                           pvpClient.sendDuelForfeit();
@@ -6267,7 +6592,7 @@ export default function App() {
                                   });
                                   if (wsPeer) pvpClient.sendDuelCancel(wsPeer.id);
                                   if (networkMode === 'online') {
-                                    shaiyaClient.respondDuelInvite(false);
+                                    shaiyaClient.endDuel();
                                   }
                                   setPendingOutgoingDuelTarget(null);
                                 }}
@@ -6796,6 +7121,16 @@ export default function App() {
                   sfx.playHeal();
                   if (networkMode === 'online') {
                     shaiyaClient.sendRebirthToTown();
+                    appendChat(
+                      'sistema',
+                      L(
+                        'Solicitando resurrección en ciudad al servidor...',
+                        'Requesting town rebirth from server...',
+                        'Se solicită reînvierea în oraș...'
+                      ),
+                      '#86efac'
+                    );
+                    return;
                   }
                   const homeMap = playerFaction === 'furia' ? 2 : 1;
                   const homeCfg = getMapConfig(homeMap);
@@ -6807,9 +7142,7 @@ export default function App() {
                     sp: Math.max(1, Math.round(p.maxSp * 0.5)),
                   }));
                   pvpClient.sendRespawn();
-                  if (networkMode !== 'online') {
-                    handleTravelToMap(homeMap, homeCfg.spawnX, homeCfg.spawnZ, translateMapName(homeCfg.name, lang));
-                  }
+                  handleTravelToMap(homeMap, homeCfg.spawnX, homeCfg.spawnZ, translateMapName(homeCfg.name, lang));
                 }}
                 className="min-h-[44px] w-full rounded shaiya-btn font-bold text-xs tracking-wide"
               >
@@ -6819,9 +7152,10 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    pvpClient.sendRespawn();
-                    setPlayer((p) => ({ ...p, hp: Math.max(1, p.maxHp) }));
-                    handleExitToCharacterSelect();
+                    if (networkMode !== 'online') {
+                      pvpClient.sendRespawn();
+                    }
+                    void handleExitToCharacterSelect(true);
                   }}
                   className="min-h-[44px] w-full rounded bg-gradient-to-b from-[#6e2420] to-[#3d110f] border border-[#b4534a] text-[#fee2e2] font-bold text-xs tracking-wide hover:border-[#f87171]"
                 >
