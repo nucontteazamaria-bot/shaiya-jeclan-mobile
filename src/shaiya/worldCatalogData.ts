@@ -2,7 +2,7 @@ import type { NpcDef, PortalDef } from './npcPortalData';
 
 export type ShaiyaFaction = 'light' | 'fury' | 'neutral' | 'dungeon';
 export type ShaiyaMapKind = 'field' | 'dungeon';
-export type ShaiyaBgmZone = 'light' | 'fury' | 'city' | 'pvp' | 'desert' | 'dungeon';
+export type ShaiyaBgmZone = 'light' | 'fury' | 'city' | 'pvp' | 'desert' | 'dungeon' | 'wedding';
 
 export interface ShaiyaMapConfig {
   id: number;
@@ -50,7 +50,7 @@ export const SHAIYA_MAPS: ShaiyaMapConfig[] = [
       45,
       19
     ],
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_0_0_29",
@@ -330,7 +330,7 @@ export const SHAIYA_MAPS: ShaiyaMapConfig[] = [
       31
     ],
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_1_0_19",
@@ -441,7 +441,7 @@ export const SHAIYA_MAPS: ShaiyaMapConfig[] = [
       64,
       51
     ],
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_2_0_20",
@@ -718,7 +718,7 @@ export const SHAIYA_MAPS: ShaiyaMapConfig[] = [
       41,
       14
     ],
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_18_0_1",
@@ -890,7 +890,7 @@ export const SHAIYA_MAPS: ShaiyaMapConfig[] = [
       45
     ],
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_19_0_1",
@@ -1158,7 +1158,7 @@ export const SHAIYA_MAPS: ShaiyaMapConfig[] = [
       79,
       77
     ],
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_20_0_2",
@@ -1414,7 +1414,7 @@ export const SHAIYA_MAPS: ShaiyaMapConfig[] = [
       54
     ],
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_25_0_19",
@@ -1456,7 +1456,7 @@ export const SHAIYA_MAPS: ShaiyaMapConfig[] = [
       31,
       8
     ],
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_28_0_0",
@@ -1643,7 +1643,7 @@ export const SHAIYA_MAPS: ShaiyaMapConfig[] = [
       60,
       31
     ],
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_29_0_20",
@@ -1830,7 +1830,7 @@ export const SHAIYA_MAPS: ShaiyaMapConfig[] = [
       45,
       16
     ],
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_30_0_20",
@@ -2026,7 +2026,7 @@ export const SHAIYA_MAPS: ShaiyaMapConfig[] = [
       46
     ],
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_35_0_19",
@@ -2210,7 +2210,7 @@ export const SHAIYA_MAPS: ShaiyaMapConfig[] = [
       52,
       64
     ],
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_36_0_2",
@@ -2713,7 +2713,7 @@ export const SHAIYA_MAPS: ShaiyaMapConfig[] = [
       56
     ],
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_43_1_68",
@@ -2873,7 +2873,7 @@ export const SHAIYA_MAPS: ShaiyaMapConfig[] = [
       65,
       84
     ],
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_44_1_69",
@@ -3036,7 +3036,7 @@ export const SHAIYA_MAPS: ShaiyaMapConfig[] = [
       31,
       27
     ],
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_45_0_0",
@@ -3127,7 +3127,7 @@ export const SHAIYA_MAPS: ShaiyaMapConfig[] = [
       20,
       27
     ],
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_46_0_45",
@@ -3194,7 +3194,7 @@ export const SHAIYA_MAPS: ShaiyaMapConfig[] = [
       60,
       22
     ],
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_47_0_0",
@@ -4211,7 +4211,7 @@ export const SHAIYA_MAPS: ShaiyaMapConfig[] = [
       25
     ],
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_68_0_43",
@@ -4395,7 +4395,7 @@ export const SHAIYA_MAPS: ShaiyaMapConfig[] = [
       78,
       52
     ],
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_69_0_44",
@@ -4582,7 +4582,7 @@ export const SHAIYA_MAPS: ShaiyaMapConfig[] = [
       56,
       16
     ],
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_70_0_68",
@@ -4844,7 +4844,7 @@ export const SHAIYA_MAPS: ShaiyaMapConfig[] = [
       86
     ],
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_75_0_73",
@@ -5076,7 +5076,7 @@ export const SHAIYA_MAPS: ShaiyaMapConfig[] = [
       88,
       86
     ],
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_76_0_47",

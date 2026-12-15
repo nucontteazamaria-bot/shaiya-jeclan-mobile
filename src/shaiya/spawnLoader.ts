@@ -548,10 +548,10 @@ export interface MapSpawnsIndex {
 }
 
 // Cities, trade hubs, guild rooms & PvP arenas where mob_spawns_X.txt is intentionally empty
-const SAFE_NO_MOB_MAPS = new Set([35, 36, 39, 40, 41, 42, 51, 52, 53, 54, 60, 108, 203]);
+const SAFE_NO_MOB_MAPS = new Set([35, 36, 39, 40, 41, 42, 51, 52, 53, 54, 59, 60, 61, 108, 203]);
 
 const CURATED_BIOME_POOLS: Record<number, MobDefEntry[]> = {
-  // Jardín de la Diosa (Etain / Luz / Furia) - Bosque sagrado y guardianes celestiales
+  // Jardín de la Diosa (Etain) - Bosque sagrado y guardianes celestiales
   34: [
     { mobId: 9001, modelName: 'Mob_Pexie_04', level: 48, displayName: 'Pixie del Jardín' },
     { mobId: 9002, modelName: 'Mob_Sylph', level: 52, displayName: 'Sílfide Sagrada' },
@@ -559,20 +559,6 @@ const CURATED_BIOME_POOLS: Record<number, MobDefEntry[]> = {
     { mobId: 9004, modelName: 'Mob_Shaiyawood_01', level: 56, displayName: 'Espíritu del Bosque' },
     { mobId: 9005, modelName: 'Mob_matem_01', level: 60, displayName: 'Serafín Guardián' },
     { mobId: 9006, modelName: 'Mob_Golem11', level: 64, displayName: 'Gólem Dorado de Etain' },
-  ],
-  59: [
-    { mobId: 9011, modelName: 'Mob_Pexie_03', level: 45, displayName: 'Hada de la Luz' },
-    { mobId: 9012, modelName: 'Mob_Sylph', level: 50, displayName: 'Custodia Sílfide' },
-    { mobId: 9013, modelName: 'Mob_Shaiyawood_02', level: 53, displayName: 'Guardián de Savia' },
-    { mobId: 9014, modelName: 'Mob_matem_01', level: 58, displayName: 'Mensajero de Etain' },
-    { mobId: 9015, modelName: 'Mob_matew_01', level: 65, displayName: 'Guardiana Celestial' },
-  ],
-  61: [
-    { mobId: 9021, modelName: 'Mob_Pexie_07', level: 45, displayName: 'Pixie Carmesí' },
-    { mobId: 9022, modelName: 'Mob_Undine', level: 50, displayName: 'Ondina Abisal' },
-    { mobId: 9023, modelName: 'Mob_Shaiyawood_03', level: 54, displayName: 'Espíritu Sombrío' },
-    { mobId: 9024, modelName: 'Mob_Succubus_09', level: 59, displayName: 'Centinela de la Furia' },
-    { mobId: 9025, modelName: 'Mob_matew_01', level: 65, displayName: 'Guardiana de la Diosa' },
   ],
   // Santuario de Jqwust (Crypt / High-level dungeon)
   73: [
@@ -732,7 +718,7 @@ export async function loadMapSpawns(hHalf: number, mapId = 1): Promise<MapSpawns
       }
     }
 
-    const isGarden = mapId === 34 || mapId === 59 || mapId === 61;
+    const isGarden = mapId === 34;
     const minDist = isGarden ? 20 : 26;
     const span = isGarden ? 38 : Math.max(48, Math.min(hHalf * 0.42, 220));
     const totalMobs = isGarden ? 18 : 26;

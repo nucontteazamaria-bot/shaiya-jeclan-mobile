@@ -3374,7 +3374,7 @@ export default function App() {
       }
     }
 
-    sfx.playPotion();
+    sfx.playPurchase();
     setInventory((prev) => {
       const existing = prev.find((i) => {
         if (item.wingsId && i.wingsId === item.wingsId) return true;
@@ -3446,7 +3446,7 @@ export default function App() {
     } else if (item.price > 0) {
       setPlayer((p) => ({ ...p, apPoints: Math.max(0, p.apPoints - item.price) }));
     }
-    sfx.playPotion();
+    sfx.playPurchase();
     appendChat(
       'sistema',
       formatUiText(langRef.current, 'msg.giftSent', { name: locItemName, target: cleanTarget }),
@@ -3904,7 +3904,7 @@ export default function App() {
       appendChat('sistema', formatUiText(langRef.current, 'msg.noGold'), '#f87171');
       return;
     }
-    sfx.playPotion();
+    sfx.playPurchase();
     setPlayer((p) => ({ ...p, gold: p.gold - shopItem.price }));
     const locName = translateItemName(shopItem.name, langRef.current);
 
@@ -3993,13 +3993,8 @@ export default function App() {
       setActiveMapId(cfg.id);
       setArrivalTrigger((prev) => ({ x: tx, z: tz, seq: (prev?.seq ?? 0) + 1 }));
 
-      if (cfg.bgm === 'city') {
-        sfx.playMusic('bgm_town01');
-      } else if (cfg.bgm === 'pvp' || cfg.bgm === 'dungeon') {
-        sfx.playMusic('bgm_battle01');
-      } else {
-        sfx.playMusic('bgm_forest01');
-      }
+      sfx.setEnvironmentKind(cfg.kind);
+      sfx.playMusic(sfx.getTrackForMap(cfg.id, cfg.bgm, cfg.faction, tx, tz));
 
       const mapLoc = translateMapName(cfg.name, langRef.current);
       const regLoc = translateMapRegion(cfg.region, langRef.current);
@@ -5782,7 +5777,15 @@ export default function App() {
                 ...INITIAL_CHAT.slice(1),
               ]);
             }
-            sfx.startWorldAudio();
+            const audioStartCfg = getMapConfig(liveWorldPosRef.current.mapId);
+            sfx.startWorldAudio(
+              audioStartCfg.id,
+              audioStartCfg.bgm,
+              audioStartCfg.faction,
+              liveWorldPosRef.current.x,
+              liveWorldPosRef.current.z,
+              audioStartCfg.kind
+            );
             setStage('world');
           }}
         />

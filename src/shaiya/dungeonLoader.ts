@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { BinaryReader, DecodedTexture, readShaiya16Texture } from './binUtils';
+import { getRealMinimapUrl } from './realMinimaps';
 import {
   createTintedStxTexture,
   loadDungeonTexturePack,
@@ -417,7 +418,7 @@ async function buildProceduralDungeon(
     bmax,
     hHalf: half,
     group,
-    minimapUrl: buildFallbackDungeonMinimap(bmin, bmax, colTris),
+    minimapUrl: getRealMinimapUrl(mapId) ?? buildFallbackDungeonMinimap(bmin, bmax, colTris),
     getHeight: (x: number, z: number) => {
       const r = Math.hypot(x, z);
       if (r < 5.0) return 0.96;
@@ -918,7 +919,7 @@ async function buildGardenOfGoddessSanctuary(
     bmax,
     hHalf: half,
     group,
-    minimapUrl: mmCanvas.toDataURL('image/png'),
+    minimapUrl: getRealMinimapUrl(mapId) ?? mmCanvas.toDataURL('image/png'),
     getHeight: (x: number, z: number) => {
       const r = Math.hypot(x, z);
       const onWalkCross = Math.abs(x) < 4.5 || Math.abs(z) < 4.5;
@@ -964,7 +965,7 @@ export async function loadShaiyaDungeon(
   hasMinimapPng = false
 ): Promise<ShaiyaDungeonData> {
   const buildFallback = () =>
-    mapId === 34 || mapId === 59 || mapId === 61
+    mapId === 34
       ? buildGardenOfGoddessSanctuary(mapId, hHalf, fogColor)
       : buildProceduralDungeon(mapId, hHalf, fogColor);
 
@@ -1563,9 +1564,11 @@ export async function loadShaiyaDungeon(
     return { x: ox, z: oz };
   };
 
-  const minimapUrl = hasMinimapPng
-    ? `/shaiya/minimap_d_${mapId}.png`
-    : buildFallbackDungeonMinimap(bmin, bmax, activeFloors);
+  const minimapUrl =
+    getRealMinimapUrl(mapId) ??
+    (hasMinimapPng
+      ? `/shaiya/minimap_d_${mapId}.png`
+      : buildFallbackDungeonMinimap(bmin, bmax, activeFloors));
 
   return {
     mapId,

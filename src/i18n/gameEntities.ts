@@ -875,6 +875,8 @@ const MAP_NAME_LOC: Record<Exclude<AppLanguage, 'es'>, Record<string, string>> =
     'Ruinas de Cornwell 2F': "Cornwell's Ruin 2F",
     'Caverna de Argon 2F': 'Argon Caverns 2F',
     'Mansión Secreta': 'Secret Mansion',
+    'Salón de Bodas (Luz)': 'Wedding Hall (Light)',
+    'Salón de Bodas (Furia)': 'Wedding Hall (Fury)',
   },
   ro: {
     'Erina (Bosque Ráfaga)': 'Erina (Pădurea Rafală)',
@@ -897,6 +899,8 @@ const MAP_NAME_LOC: Record<Exclude<AppLanguage, 'es'>, Record<string, string>> =
     'Ruinas de Cornwell 2F': 'Ruinele Cornwell 2F',
     'Caverna de Argon 2F': 'Peștera Argon 2F',
     'Mansión Secreta': 'Conacul Secret',
+    'Salón de Bodas (Luz)': 'Sala de Nuntă (Lumină)',
+    'Salón de Bodas (Furia)': 'Sala de Nuntă (Furie)',
   },
 };
 
@@ -936,6 +940,8 @@ const REGION_MAP: Record<Exclude<AppLanguage, 'es'>, Record<string, string>> = {
     'Mazmorra de Jefe · D-Water': 'Boss Dungeon · D-Water',
     'Coliseo de Eventos': 'Event Colosseum',
     'Santuario de Jefes': 'Boss Sanctuary',
+    'Salón Ceremonial · Alianza de la Luz': 'Ceremonial Hall · Alliance of Light',
+    'Salón Ceremonial · Unión de la Furia': 'Ceremonial Hall · Union of Fury',
     'Reino de la Luz · Ep.5': 'Realm of Light · Ep.5',
     'Unión de la Furia · Ep.5': 'Union of Fury · Ep.5',
     'Cráter Neutral PvP · Ep.5': 'Neutral PvP Crater · Ep.5',
@@ -1095,8 +1101,8 @@ const NPC_LOC: Record<Exclude<AppLanguage, 'es'>, Record<string, NpcLoc>> = {
     },
     npc_erina_goddess_gk: {
       name: 'Yoanna House',
-      title: '[GateKeeper · Goddess Garden]',
-      greeting: 'Goddess Etain awaits. I can transport you to the Goddess Garden (Map 59) in an instant.',
+      title: '[GateKeeper · Wedding Hall]',
+      greeting: 'The Ceremonial Chapel awaits. I can transport you to the Wedding Hall (Map 59) in an instant.',
     },
     npc_beika_captain: {
       name: 'Captain Rodrick',
@@ -1172,8 +1178,8 @@ const NPC_LOC: Record<Exclude<AppLanguage, 'es'>, Record<string, NpcLoc>> = {
     },
     npc_erina_goddess_gk: {
       name: 'Yoanna House',
-      title: '[GateKeeper · Grădina Zeiței]',
-      greeting: 'Zeița Etain te așteaptă. Te pot trimite instantaneu în Grădina Zeiței (Harta 59).',
+      title: '[GateKeeper · Sala de Nuntă]',
+      greeting: 'Capela Ceremonială te așteaptă. Te pot trimite instantaneu în Sala de Nuntă (Harta 59).',
     },
     npc_beika_captain: {
       name: 'Căpitanul Rodrick',

@@ -871,6 +871,16 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
     // Mobs, auto-approach melee combat & authentic .EFT projectiles
     const activeMobs = new Map<number, ActiveMob>();
     const spellBolts: SpellBolt[] = [];
+    const pendingMeleeHits: {
+      targetMobId?: number;
+      targetRemoteId?: string;
+      damage: number;
+      impactEft: string;
+      impactScale: number;
+      yaw: number;
+      triggerAt: number;
+      pvpReq?: AttackRequest;
+    }[] = [];
     const floatingNums: FloatingNum[] = [];
     let pendingAttack: (AttackRequest & { targetMobId?: number; targetRemoteId?: string }) | null = null;
     let nextFloatId = 1;
@@ -1426,6 +1436,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
 
       for (const b of spellBolts) disposeThreeGroup(b.group);
       spellBolts.length = 0;
+      pendingMeleeHits.length = 0;
       targetRing.visible = false;
       pendingAttack = null;
       actClip = null;
@@ -1459,6 +1470,8 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
       const cfg = getMapConfig(targetMapId);
       isWorldLoading = true;
       currentMapId = cfg.id;
+      sfx.setEnvironmentKind(cfg.kind);
+      lastZoneCheck = -999;
       activePortals = getPortalsForMap(cfg.id);
       activeNpcsDefs = getNpcsForMap(cfg.id);
       portalPromptCooldownUntil = performance.now() + 4500;
@@ -1806,19 +1819,15 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
       }
 
       if (req.attackStyle === 'melee') {
-        const ty = getGroundY(target.x, target.z);
         const impactEft = eftPair.impact || 'IN_sa_slash';
-        const centeredOnCaster =
-          impactEft === 'IN_sa_round' || impactEft === 'DA_area_earthquake';
-        eftPlayer?.spawn(
+        pendingMeleeHits.push({
+          targetMobId: target.id,
+          damage: req.damage,
           impactEft,
-          centeredOnCaster ? playerX : target.x,
-          centeredOnCaster ? playerY : ty + 0.65,
-          centeredOnCaster ? playerZ : target.z,
-          playerYaw,
-          eftPair.impactScale ?? 1.0
-        );
-        applyDamageToMob(target, req.damage, 'melee', performance.now());
+          impactScale: eftPair.impactScale ?? 1.0,
+          yaw: playerYaw,
+          triggerAt: performance.now() + 140,
+        });
         return;
       }
 
@@ -1898,50 +1907,51 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
       sfx.playWeaponAttack(wClass, req.attackStyle);
       const eftPair = resolveSkillEftPair(req.skillId, req.attackStyle, req.accent);
       if (req.attackStyle === 'melee') {
-        eftPlayer?.spawn(
-          eftPair.impact || 'IN_sa_slash',
-          target.dispX,
-          target.dispY + 0.65,
-          target.dispZ,
-          playerYaw,
-          eftPair.impactScale ?? 1.0
-        );
-      } else if (eftPair.cast) {
+        pendingMeleeHits.push({
+          targetRemoteId: target.data.id,
+          damage: req.damage,
+          impactEft: eftPair.impact || 'IN_sa_slash',
+          impactScale: eftPair.impactScale ?? 1.0,
+          yaw: playerYaw,
+          triggerAt: performance.now() + 140,
+          pvpReq: req,
+        });
+        return;
+      }
+      if (eftPair.cast) {
         eftPlayer?.spawn(eftPair.cast, playerX, playerY + 1.25, playerZ, playerYaw, eftPair.castScale ?? 0.9);
       }
-      if (req.attackStyle !== 'melee') {
-        const hitColorHex = req.accent || (req.attackStyle === 'arrow' ? '#86efac' : '#ff7b3b');
-        _vfxCol.set(hitColorHex);
-        const boltGroup = new THREE.Group();
-        if (req.attackStyle === 'arrow') {
-          const shaftMat = new THREE.MeshBasicMaterial({ color: _vfxCol.clone() });
-          const tipMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-          const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.032, 0.92, 6), shaftMat);
-          shaft.rotation.x = Math.PI / 2;
-          const tip = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.24, 5), tipMat);
-          tip.rotation.x = Math.PI / 2;
-          tip.position.z = 0.52;
-          boltGroup.add(shaft, tip);
-        }
-        const startPos = new THREE.Vector3(playerX, playerY + 1.38, playerZ);
-        boltGroup.position.copy(startPos);
-        spellGroup.add(boltGroup);
-        const dist = Math.hypot(target.dispX - playerX, target.dispZ - playerZ);
-        spellBolts.push({
-          group: boltGroup,
-          startPos,
-          targetRemoteId: target.data.id,
-          progress: 0,
-          duration: Math.max(0.14, Math.min(0.32, dist / 58)),
-          damage: req.damage,
-          style: req.attackStyle,
-          impactEft: eftPair.impact,
-          impactScale: eftPair.impactScale ?? 1.0,
-          color: _vfxCol.clone(),
-          lastTrailAt: 0,
-          hitApplied: true,
-        });
+      const hitColorHex = req.accent || (req.attackStyle === 'arrow' ? '#86efac' : '#ff7b3b');
+      _vfxCol.set(hitColorHex);
+      const boltGroup = new THREE.Group();
+      if (req.attackStyle === 'arrow') {
+        const shaftMat = new THREE.MeshBasicMaterial({ color: _vfxCol.clone() });
+        const tipMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+        const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.032, 0.92, 6), shaftMat);
+        shaft.rotation.x = Math.PI / 2;
+        const tip = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.24, 5), tipMat);
+        tip.rotation.x = Math.PI / 2;
+        tip.position.z = 0.52;
+        boltGroup.add(shaft, tip);
       }
+      const startPos = new THREE.Vector3(playerX, playerY + 1.38, playerZ);
+      boltGroup.position.copy(startPos);
+      spellGroup.add(boltGroup);
+      const dist = Math.hypot(target.dispX - playerX, target.dispZ - playerZ);
+      spellBolts.push({
+        group: boltGroup,
+        startPos,
+        targetRemoteId: target.data.id,
+        progress: 0,
+        duration: Math.max(0.14, Math.min(0.32, dist / 58)),
+        damage: req.damage,
+        style: req.attackStyle,
+        impactEft: eftPair.impact,
+        impactScale: eftPair.impactScale ?? 1.0,
+        color: _vfxCol.clone(),
+        lastTrailAt: 0,
+        hitApplied: true,
+      });
       cbRef.current.onPvpAttackDispatch?.(target.data.id, req);
     };
 
@@ -1967,7 +1977,10 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
             return;
           }
           cbRef.current.onCancelAutoMove?.();
-          const maxRange = req.attackStyle === 'melee' ? Math.max(3.2, req.rangeMeters + 0.8) : req.rangeMeters;
+          const maxRange =
+            req.attackStyle === 'melee'
+              ? Math.min(2.05, Math.max(1.35, req.rangeMeters * 0.55))
+              : req.rangeMeters;
           const dist = Math.hypot(rTarget.dispX - playerX, rTarget.dispZ - playerZ);
           if (dist > maxRange) {
             if (actClip && actCancel) {
@@ -2016,7 +2029,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
         cbRef.current.onCancelAutoMove?.();
         const effectiveRange =
           req.attackStyle === 'melee'
-            ? Math.max(2.6, req.rangeMeters + target.scale * 0.5)
+            ? Math.min(2.1, Math.max(1.25, Math.min(req.rangeMeters, 2.6) * 0.45 + target.scale * 0.30))
             : req.rangeMeters;
         const dist = Math.hypot(target.x - playerX, target.z - playerZ);
 
@@ -2675,7 +2688,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
                     ? (MOUNT_SPECS[appearanceRef.current.mountId]?.speedMult ?? 1.68)
                     : 1.0;
                 const speed = swimming ? SWIM_SPEED : RUN_SPEED * mountMult;
-                const step = Math.min(dist - pendingAttack.rangeMeters * 0.85, speed * dt);
+                const step = Math.min(dist - pendingAttack.rangeMeters * 0.68, speed * dt);
                 const dirX = dx / Math.max(0.0001, dist);
                 const dirZ = dz / Math.max(0.0001, dist);
                 const nextBounds = clampPlayerBounds(
@@ -2712,7 +2725,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
                     ? (MOUNT_SPECS[appearanceRef.current.mountId]?.speedMult ?? 1.68)
                     : 1.0;
                 const speed = swimming ? SWIM_SPEED : RUN_SPEED * mountMult;
-                const step = Math.min(dist - pendingAttack.rangeMeters * 0.85, speed * dt);
+                const step = Math.min(dist - pendingAttack.rangeMeters * 0.68, speed * dt);
                 const dirX = dx / Math.max(0.0001, dist);
                 const dirZ = dz / Math.max(0.0001, dist);
                 const nextBounds = clampPlayerBounds(
@@ -2843,9 +2856,10 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
 
         // Update instanced world objects visibility + music zones + ambient audio
         worldObjects?.updateVisibility(playerX, playerZ);
-        if (currentMapId === 1 && nowSec - lastZoneCheck > 1.5) {
+        if (nowSec - lastZoneCheck > 1.5) {
           lastZoneCheck = nowSec;
-          sfx.updateMusicZone(playerX, playerZ);
+          const activeCfg = getMapConfig(currentMapId);
+          sfx.updateMusicZone(currentMapId, playerX, playerZ, activeCfg.bgm, activeCfg.faction);
         }
         if (nowSec - lastLocationTick > 0.75) {
           lastLocationTick = nowSec;
@@ -3337,6 +3351,43 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
         targetRing.visible = false;
       }
 
+      // Apply delayed melee hit impacts cleanly at weapon swing peak
+      for (let i = pendingMeleeHits.length - 1; i >= 0; i--) {
+        const mh = pendingMeleeHits[i];
+        if (nowMs < mh.triggerAt) continue;
+        pendingMeleeHits.splice(i, 1);
+        if (mh.targetRemoteId && mh.pvpReq) {
+          const rTarget = remoteEntities.get(mh.targetRemoteId);
+          if (rTarget && !rTarget.data.dead) {
+            eftPlayer?.spawn(
+              mh.impactEft,
+              rTarget.dispX,
+              rTarget.dispY + 0.65,
+              rTarget.dispZ,
+              mh.yaw,
+              mh.impactScale
+            );
+            cbRef.current.onPvpAttackDispatch?.(rTarget.data.id, mh.pvpReq);
+          }
+        } else if (mh.targetMobId != null) {
+          const target = activeMobs.get(mh.targetMobId);
+          if (target && target.deadUntil === 0) {
+            const ty = getGroundY(target.x, target.z);
+            const centeredOnCaster =
+              mh.impactEft === 'IN_sa_round' || mh.impactEft === 'DA_area_earthquake';
+            eftPlayer?.spawn(
+              mh.impactEft,
+              centeredOnCaster ? playerX : target.x,
+              centeredOnCaster ? playerY : ty + 0.65,
+              centeredOnCaster ? playerZ : target.z,
+              mh.yaw,
+              mh.impactScale
+            );
+            applyDamageToMob(target, mh.damage, 'melee', nowMs);
+          }
+        }
+      }
+
       // Update spell bolts / arrows with authentic .EFT particle trails & impact bursts
       for (let i = spellBolts.length - 1; i >= 0; i--) {
         const b = spellBolts[i];
@@ -3639,6 +3690,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
       mobModelCache.clear();
       for (const b of spellBolts) disposeThreeGroup(b.group);
       spellBolts.length = 0;
+      pendingMeleeHits.length = 0;
       customGlbInstance?.dispose();
       wingsEntity?.dispose();
       petEntity?.dispose();

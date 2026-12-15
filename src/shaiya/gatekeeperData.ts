@@ -54,7 +54,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_3_ret",
@@ -131,7 +131,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -21.1,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_5_ret",
@@ -208,7 +208,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -31.9,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_6_ret",
@@ -285,7 +285,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -18.0,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_7_ret",
@@ -362,7 +362,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -31.9,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_8_ret",
@@ -439,7 +439,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_9_ret",
@@ -516,7 +516,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_10_ret",
@@ -593,7 +593,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_11_ret",
@@ -670,7 +670,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_12_ret",
@@ -747,7 +747,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_13_ret",
@@ -824,7 +824,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_14_ret",
@@ -901,7 +901,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -22.9,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_15_ret",
@@ -978,7 +978,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_16_ret",
@@ -1055,7 +1055,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_17_ret",
@@ -1132,7 +1132,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -16.3,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_21_ret",
@@ -1209,7 +1209,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -20.9,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_22_ret",
@@ -1286,7 +1286,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_23_ret",
@@ -1363,7 +1363,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_24_ret",
@@ -1440,7 +1440,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_26_ret",
@@ -1517,7 +1517,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_27_ret",
@@ -1594,7 +1594,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_31_ret",
@@ -1671,7 +1671,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -16.3,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_32_ret",
@@ -1748,7 +1748,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_33_ret",
@@ -1831,7 +1831,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
       48,
       36
     ],
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_34_ret",
@@ -1908,7 +1908,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_37_ret",
@@ -1985,7 +1985,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_38_ret",
@@ -2062,7 +2062,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_48_ret",
@@ -2139,7 +2139,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_49_ret",
@@ -2293,7 +2293,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -25.1,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_55_ret",
@@ -2370,7 +2370,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -25.1,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_56_ret",
@@ -2447,7 +2447,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -36.1,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_57_ret",
@@ -2507,27 +2507,27 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
   },
   {
     "id": 59,
-    "name": "Jardín de la Diosa (Luz)",
-    "region": "Jardín de la Diosa · Alianza de la Luz",
+    "name": "Salón de Bodas (Luz)",
+    "region": "Salón Ceremonial · Alianza de la Luz",
     "faction": "light",
     "kind": "dungeon",
-    "levelRange": "15 – 70",
-    "mapSize": 260,
-    "hHalf": 130.0,
+    "levelRange": "Social",
+    "mapSize": 96,
+    "hHalf": 48.0,
     "fogColor": [
-      0.22,
-      0.35,
-      0.28
+      0.24,
+      0.21,
+      0.22
     ],
-    "bgm": "dungeon",
+    "bgm": "wedding",
     "spawnX": 0.0,
-    "spawnZ": -32.0,
+    "spawnZ": -20.0,
     "wpLight": [
       30,
       40
     ],
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_59_apu",
@@ -2535,7 +2535,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
         "region": "Capital Alianza de la Luz",
         "levelRange": "Ciudad",
         "x": 0.0,
-        "z": -56.0,
+        "z": -32.0,
         "destMapId": 35,
         "destX": 78.0,
         "destZ": -252.0,
@@ -2546,8 +2546,8 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
         "name": "Portal de Regreso a Erina (Bosque Ráfaga)",
         "region": "Retorno Seguro",
         "levelRange": "Ciudad",
-        "x": -24.0,
-        "z": -48.0,
+        "x": -14.0,
+        "z": -28.0,
         "destMapId": 1,
         "destX": -191.0,
         "destZ": 514.0,
@@ -2558,8 +2558,8 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
         "name": "Portal a Mercado Negro (Bóveda)",
         "region": "Salón Comercial · Mapa 42",
         "levelRange": "Segura",
-        "x": 42.0,
-        "z": 0.0,
+        "x": 14.0,
+        "z": -28.0,
         "destMapId": 42,
         "destX": -22.2,
         "destZ": 9.9,
@@ -2570,56 +2570,56 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
       {
         "id": "m59_npc_gk",
         "name": "Yoanna House",
-        "title": "[GateKeeper · Jardín de la Diosa]",
+        "title": "[GateKeeper · Salón de Bodas]",
         "modelUrl": "/shaiya/npc_NPC_Ashilry_001.bin",
         "x": 5.5,
-        "z": -42.0,
+        "z": -24.0,
         "facing": 0.4,
         "scale": 1.0,
         "role": "guide",
         "npcType": 2,
         "npcTypeId": 17,
-        "greeting": "Bienvenida al Jardín de la Diosa. Puedo devolverte a Apulune o a las fronteras de Luz."
+        "greeting": "Bienvenida al Salón de Bodas. Puedo devolverte a Apulune, Erina o Mercado Negro."
       },
       {
         "id": "m59_npc_mer",
-        "name": "Mercader del Jardín",
+        "name": "Mercader Ceremonial",
         "title": "[Provisiones]",
         "modelUrl": "/shaiya/npc_NPC_Armsm_002.bin",
         "x": -6.0,
-        "z": -42.0,
+        "z": -24.0,
         "facing": 5.8,
         "scale": 1.0,
         "role": "merchant",
         "npcType": 1,
         "npcTypeId": 1,
-        "greeting": "Pociones y equipo listos para tu expedición en el Jardín de la Diosa."
+        "greeting": "Suministros y recuerdos ceremoniales listos para la celebración."
       }
     ]
   },
   {
     "id": 61,
-    "name": "Jardín de la Diosa (Furia)",
-    "region": "Jardín de la Diosa · Unión de la Furia",
+    "name": "Salón de Bodas (Furia)",
+    "region": "Salón Ceremonial · Unión de la Furia",
     "faction": "fury",
     "kind": "dungeon",
-    "levelRange": "15 – 70",
-    "mapSize": 260,
-    "hHalf": 130.0,
+    "levelRange": "Social",
+    "mapSize": 96,
+    "hHalf": 48.0,
     "fogColor": [
-      0.26,
-      0.22,
-      0.32
+      0.24,
+      0.2,
+      0.23
     ],
-    "bgm": "dungeon",
+    "bgm": "wedding",
     "spawnX": 0.0,
-    "spawnZ": -32.0,
+    "spawnZ": -20.0,
     "wpLight": null,
     "wpDark": [
       54,
       58
     ],
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_61_iris",
@@ -2627,7 +2627,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
         "region": "Capital Unión de la Furia",
         "levelRange": "Ciudad",
         "x": 0.0,
-        "z": -56.0,
+        "z": -32.0,
         "destMapId": 36,
         "destX": 23.0,
         "destZ": -182.0,
@@ -2638,8 +2638,8 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
         "name": "Portal de Regreso a Reikeuseu",
         "region": "Retorno Seguro",
         "levelRange": "Ciudad",
-        "x": -24.0,
-        "z": -48.0,
+        "x": -14.0,
+        "z": -28.0,
         "destMapId": 2,
         "destX": 64.4,
         "destZ": 18.5,
@@ -2650,8 +2650,8 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
         "name": "Portal a Mercado Negro (Bóveda)",
         "region": "Salón Comercial · Mapa 42",
         "levelRange": "Segura",
-        "x": 42.0,
-        "z": 0.0,
+        "x": 14.0,
+        "z": -28.0,
         "destMapId": 42,
         "destX": -22.2,
         "destZ": 9.9,
@@ -2662,30 +2662,30 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
       {
         "id": "m61_npc_gk",
         "name": "Formica Ern",
-        "title": "[GateKeeper · Jardín de la Diosa]",
+        "title": "[GateKeeper · Salón de Bodas]",
         "modelUrl": "/shaiya/npc_MPC_hu_old1.bin",
         "x": 5.5,
-        "z": -42.0,
+        "z": -24.0,
         "facing": 0.4,
         "scale": 1.0,
         "role": "guide",
         "npcType": 2,
         "npcTypeId": 13,
-        "greeting": "Bienvenido al Jardín de la Diosa. Puedo trasladarte a Iris, Gliter o Mercado Negro."
+        "greeting": "Bienvenido al Salón de Bodas. Puedo trasladarte a Iris, Reikeuseu o Mercado Negro."
       },
       {
         "id": "m61_npc_mer",
-        "name": "Mercader del Jardín",
+        "name": "Mercader Ceremonial",
         "title": "[Provisiones]",
         "modelUrl": "/shaiya/npc_NPC_Armsm_002.bin",
         "x": -6.0,
-        "z": -42.0,
+        "z": -24.0,
         "facing": 5.8,
         "scale": 1.0,
         "role": "merchant",
         "npcType": 1,
         "npcTypeId": 1,
-        "greeting": "Pociones y equipo listos para tu expedición en el Jardín de la Diosa."
+        "greeting": "Suministros y recuerdos ceremoniales listos para la celebración."
       }
     ]
   },
@@ -2862,7 +2862,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_65_ret",
@@ -2939,7 +2939,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_66_ret",
@@ -3016,7 +3016,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_67_ret",
@@ -3093,7 +3093,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_71_ret",
@@ -3170,7 +3170,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_72_ret",
@@ -3247,7 +3247,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_74_ret",
@@ -3324,7 +3324,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -18.5,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_77_ret",
@@ -3401,7 +3401,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -31.7,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_78_ret",
@@ -3478,7 +3478,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -20.9,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_79_ret",
@@ -3555,7 +3555,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -112.6,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_80_ret",
@@ -3632,7 +3632,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_81_ret",
@@ -3709,7 +3709,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -21.1,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_82_ret",
@@ -3786,7 +3786,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -18.0,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_84_ret",
@@ -4171,7 +4171,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -21.1,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_91_ret",
@@ -4248,7 +4248,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -112.6,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_92_ret",
@@ -4556,7 +4556,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -112.6,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_102_ret",
@@ -4633,7 +4633,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -112.6,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_103_ret",
@@ -4710,7 +4710,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -112.6,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_104_ret",
@@ -4787,7 +4787,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -112.6,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_105_ret",
@@ -5018,7 +5018,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -112.6,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_108_ret",
@@ -5172,7 +5172,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_117_ret",
@@ -5249,7 +5249,7 @@ export const EXTRA_SHAIYA_MAPS: ShaiyaMapConfig[] = [
     "spawnZ": -15.8,
     "wpLight": null,
     "wpDark": null,
-    "hasMinimapPng": false,
+    "hasMinimapPng": true,
     "portals": [
       {
         "id": "p_118_ret",

@@ -273,6 +273,36 @@ Al inspeccionar directamente los 8 archivos binarios de personajes (`public/shai
 
 ---
 
+## Cambio 18 — Salón de Bodas HD con 532 props interiores, 88 Minimapas Reales, Combate Cuerpo a Cuerpo Sincronizado y Audio/BGM por Zonas
+
+### Causa raíz de los problemas detectados
+1. **Mapas 59 y 61 sin Salón de Bodas real ni mobiliario interior**:
+   - Los mapas `59` y `61` apuntaban al santuario genérico (`Jardín de la Diosa` con mobs hostiles), `dungeon_59.bin` solo empaquetaba 37 texturas escaladas a `256x256` sin canales de transparencia `RGBA4444` (ventanales/barandillas/flores opacas o grises) y faltaba por completo `objects2_59.bin` / `objects2_61.bin` con el mobiliario interior de `59.wld`.
+2. **Minimapas faltantes, orientación invertida y fallo previo en terrenos**:
+   - Solo 11 mazmorras mostraban `minimap_d_{id}.png`; el resto de campos y mazmorras mostraba minimapas procedurales o invertidos respecto al origen top-left/bottom-left de los `.tga` reales de Shaiya PC (`0x00` vs `0x08`).
+   - En un intento anterior fallido en `terrainLoader.ts`, una referencia a `mapId` inexistente dentro de `loadShaiyaTerrain` (donde el identificador se llama `requestedId`) lanzó `ReferenceError` e impidió renderizar texturas de terreno.
+3. **Golpes cuerpo a cuerpo lejanos y desincronizados + audio mezclado**:
+   - En combate melee (`ShaiyaWorldCanvas.tsx`), el rango efectivo permitía conectar golpes desde demasiado lejos, el paso de acercamiento (`0.85`) se detenía antes de alcanzar el cuerpo del objetivo, y el daño/VFX disparaba en el frame `0` antes del movimiento del arma.
+   - `sfx.ts` reproducía `ui_etainbless01` al curar, `ui_pay001` al beber pociones y dejaba viento/aves sonando dentro de mazmorras mientras casi todos los mapas caían en 3 pistas BGM fijas.
+
+### Solución aplicada
+1. **Salón de Bodas real y en alta definición (`public/shaiya/dungeon_59.bin`, `dungeon_61.bin`, `objects2_59.bin`, `objects2_61.bin`)**:
+   - Reempaquetadas las 37 texturas de `EV_wedding.dg` directamente desde los `.dds` originales (`512x512` en fachadas principales y vitrales, `256x256` en suelos/muros secundarios) con soporte de corte alfa **`fmt = 1` (`RGBA4444`)** en `EV_wedding_handrail`, `F_V1_Itemshop08` y `r2_tree_marshes35` (`7.4 MB`, `2,307` triángulos de colisión).
+   - Compilados desde `59.wld` + 34 `.SMOD` + 30 `.dds` los **`objects2_59.bin` y `objects2_61.bin`** (`5.97 MB`) con todas las **532 instancias interiores** centradas `(-26.681320, 0, -35.071976)`: sillas, mesas, altar, globos, árboles ceremoniales, 4 cuadros de boda (`512x512`), cortinas, encajes y flores con alpha cutout `RGBA4444`.
+   - `src/shaiya/dungeonLoader.ts`, `gatekeeperData.ts`, `npcPortalData.ts`, `spawnLoader.ts` y `src/i18n/gameEntities.ts`: renombrados Mapas `59` y `61` a **`Salón de Bodas (Luz)`** / **`Salón de Bodas (Furia)`**, `hHalf = 48`, spawn y portales/NPCs ubicados dentro de la capilla (`z = -20..-32`), añadidos `59, 61` a `SAFE_NO_MOB_MAPS` (zona social sin monstruos hostiles) y música `bgm_wedding`.
+2. **88 Minimapas reales orientados para Campos y Mazmorras (`public/shaiya/minimaps/`, `src/shaiya/realMinimaps.ts`, `terrainLoader.ts`, `dungeonLoader.ts`, `gatekeeperData.ts`, `worldCatalogData.ts`)**:
+   - Extraídos los 97 minimapas reales desde `interface/MiniMap` de Drive: los **78 `.tga` `0x00`** (mazmorras, incluidos los 11 `minimap_d_*.png` base) volteados verticalmente (`ffmpeg -vf vflip`) y los **19 `.tga` `0x08`** (campos) conservados sin voltear, eliminando `.tga` temporales y duplicados redundantes.
+   - Creado `src/shaiya/realMinimaps.ts` (`REAL_MINIMAP_IDS` con 88 IDs numéricos y `getRealMinimapUrl(mapId)`).
+   - Integrado de forma segura usando **`requestedId`** en `loadShaiyaTerrain` y `mapId` en `buildProceduralTerrain` / `loadShaiyaDungeon` / mazmorras procedurales sin tocar los buffers ni shaders de texturas de terreno, y sincronizado `hasMinimapPng` en `gatekeeperData.ts` y `worldCatalogData.ts`.
+3. **Distancia y timing realista de combate cuerpo a cuerpo (`src/game/ShaiyaWorldCanvas.tsx`)**:
+   - Ajustados `effectiveRange` (mobs) y `maxRange` (PvP) a distancia física de contacto cuerpo a cuerpo (`1.25–2.10 m`), paso de aproximación reducido a `0.68`, y nueva cola **`pendingMeleeHits`** (`+140 ms`) para aplicar impacto `.EFT`, daño, números flotantes y `playHitImpact` exactamente en el clímax del tajo del arma.
+4. **Audio, SFX separados y BGM por zona (`public/shaiya/sound/`, `src/audio/sfx.ts`, `src/App.tsx`, `src/game/ShaiyaWorldCanvas.tsx`)**:
+   - Descargados y convertidos a `.ogg` (`ef_dmg_heal01.ogg`, `ch_potion01.ogg` y **32 pistas `Music/*.ogg`**: `bgm_wedding`, `bgm_town02..09`, `BGM_deatheatertown`, `bgm_begin01`, `bgm_dung01..03`, `bgm_frt01..02`, `bgm_battle02..03`, `bgm_goddess01`, `bgm_pantanassa`, `bgm_Theodores`, `Caelumchakra_1F/2F`, `BGM_WorldCupEvent`, etc.).
+   - Separados `playHeal()` (`ef_dmg_heal01.ogg`), `playGoddessBlessing()` (`ui_etainbless01.ogg`), `playPotion()` (`ch_potion01.ogg`) y `playPurchase()` (`ui_pay001.ogg` en tienda NPC y WebMall).
+   - Implementado `getTrackForMap` + `updateMusicZone` activo en todos los mapas y `setEnvironmentKind('dungeon')` para silenciar viento/pájaros exteriores dentro de mazmorras y el Salón de Bodas.
+
+---
+
 ## Parte 4 — Comandos para compilar Web y APK Android
 
 ```bash
@@ -287,4 +317,5 @@ npm run android:sync
 npm run android:apk
 ```
 *(En GitHub Actions también se genera automáticamente mediante `.github/workflows/android-apk.yml`).*
+
 

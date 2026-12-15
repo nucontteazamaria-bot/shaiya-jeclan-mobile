@@ -42,6 +42,7 @@ class SoundEngine {
   private _sfxVolume = 0.85;
   private worldStarted = false;
   private menuStarted = false;
+  private worldKind: 'field' | 'dungeon' = 'field';
 
   private waterfallVol = 0;
   private streamVol = 0;
@@ -92,7 +93,7 @@ class SoundEngine {
       if (this.bgmAudio && (this.worldStarted || this.menuStarted) && this._musicVolume > 0.01) {
         this.bgmAudio.play().catch(() => {});
       }
-      if (this.worldStarted && this._ambientVolume > 0.01) {
+      if (this.worldStarted && this.worldKind === 'field' && this._ambientVolume > 0.01) {
         this.ambWind?.play().catch(() => {});
         this.ambBird?.play().catch(() => {});
       }
@@ -124,12 +125,14 @@ class SoundEngine {
     this._ambientVolume = Math.max(0, Math.min(1, val));
     this.applyAmbientBaseVolumes();
     if (!this._muted && this.worldStarted) {
-      if (this._ambientVolume <= 0.01) {
+      if (this._ambientVolume <= 0.01 || this.worldKind === 'dungeon') {
         this.ambWind?.pause();
         this.ambBird?.pause();
-        this.ambWaterfall?.pause();
-        this.ambStream?.pause();
-        this.ambFire?.pause();
+        if (this._ambientVolume <= 0.01) {
+          this.ambWaterfall?.pause();
+          this.ambStream?.pause();
+          this.ambFire?.pause();
+        }
       } else {
         this.ambWind?.play().catch(() => {});
         this.ambBird?.play().catch(() => {});
@@ -249,9 +252,73 @@ class SoundEngine {
     this.playMusic(track, true);
   }
 
-  public startWorldAudio() {
+  public setEnvironmentKind(kind: 'field' | 'dungeon') {
+    this.worldKind = kind;
+    if (kind === 'dungeon') {
+      this.ambWind?.pause();
+      this.ambBird?.pause();
+    } else if (this.worldStarted && !this._muted && this._ambientVolume > 0.01) {
+      this.ambWind?.play().catch(() => {});
+      this.ambBird?.play().catch(() => {});
+    }
+  }
+
+  public getTrackForMap(
+    mapId: number,
+    bgm?: string,
+    faction?: string,
+    x = 0,
+    z = 0
+  ): string {
+    if (mapId === 59 || mapId === 61 || bgm === 'wedding') return 'bgm_wedding';
+    if (mapId === 35) return 'bgm_town01';
+    if (mapId === 36) return 'bgm_town08';
+    if (mapId === 42) return 'bgm_town02';
+    if (mapId === 34) return 'bgm_goddess01';
+    if (mapId === 75) return 'bgm_pantanassa';
+    if (mapId === 76) return 'bgm_Theodores';
+    if (mapId === 82) return 'BGM_WorldCupEvent';
+    if (mapId === 68) return 'Caelumchakra_1F';
+    if (mapId === 69) return 'Caelumchakra_2F';
+
+    if (mapId === 1) {
+      const dCastle = Math.hypot(x - 481, z + 247);
+      const dTown = Math.hypot(x + 205, z - 530);
+      return dCastle < 120 || dTown < 65 ? 'bgm_town01' : 'bgm_forest01';
+    }
+    if (mapId === 2) {
+      const dTown = Math.hypot(x - 64, z - 19);
+      return dTown < 95 ? 'bgm_town03' : 'bgm_begin01';
+    }
+    if (bgm === 'city') {
+      return faction === 'fury' ? 'BGM_deatheatertown' : 'bgm_town04';
+    }
+    if (bgm === 'pvp') {
+      if (mapId === 18 || mapId === 102) return 'bgm_frt01';
+      if (mapId === 30 || mapId === 103) return 'bgm_frt02';
+      return 'bgm_battle02';
+    }
+    if (bgm === 'desert') return 'bgm_battle03';
+    if (bgm === 'dungeon') {
+      if (mapId % 3 === 0) return 'bgm_dung03';
+      if (mapId % 2 === 0) return 'bgm_dung02';
+      return 'bgm_dung01';
+    }
+    if (bgm === 'fury') return 'bgm_begin01';
+    return 'bgm_forest01';
+  }
+
+  public startWorldAudio(
+    mapId = 1,
+    bgm?: string,
+    faction?: string,
+    x = 0,
+    z = 0,
+    kind: 'field' | 'dungeon' = 'field'
+  ) {
     this.worldStarted = true;
     this.menuStarted = false;
+    this.worldKind = kind;
     this.ensureCtx();
     if (this._muted || typeof Audio === 'undefined') return;
 
@@ -264,17 +331,17 @@ class SoundEngine {
       this.ambBird.loop = true;
     }
     this.applyAmbientBaseVolumes();
-    if (this._ambientVolume > 0.01) {
+    if (kind === 'field' && this._ambientVolume > 0.01) {
       this.ambWind.play().catch(() => {});
       this.ambBird.play().catch(() => {});
+    } else {
+      this.ambWind.pause();
+      this.ambBird.pause();
     }
-    this.playMusic('bgm_forest01', true);
+    this.playMusic(this.getTrackForMap(mapId, bgm, faction, x, z), true);
   }
 
-  public playMusic(
-    track: 'bgm_login001' | 'bgm_select01' | 'bgm_forest01' | 'bgm_town01' | 'bgm_battle01',
-    forcePlay = false
-  ) {
+  public playMusic(track: string, forcePlay = false) {
     if (this.currentBgm === track && this.bgmAudio) {
       this.applyMusicVolume();
       if (forcePlay && !this._muted && this._musicVolume > 0.01 && this.bgmAudio.paused) {
@@ -296,16 +363,28 @@ class SoundEngine {
     }
   }
 
-  public updateMusicZone(x: number, z: number) {
+  public updateMusicZone(mapId: number, x: number, z: number, bgm?: string, faction?: string) {
     if (!this.worldStarted) return;
-    // Castillo A3_BrokenCastle (481, -247) or Starter Town (-205, 530) -> bgm_town01
-    const dCastle = Math.hypot(x - 481, z + 247);
-    const dTown = Math.hypot(x + 205, z - 530);
-    if (dCastle < 110 || dTown < 55) {
-      this.playMusic('bgm_town01');
-    } else if (dCastle > 155 && dTown > 80) {
-      this.playMusic('bgm_forest01');
+    if (mapId === 1) {
+      const dCastle = Math.hypot(x - 481, z + 247);
+      const dTown = Math.hypot(x + 205, z - 530);
+      if (dCastle < 110 || dTown < 55) {
+        this.playMusic('bgm_town01');
+      } else if (dCastle > 155 && dTown > 80) {
+        this.playMusic('bgm_forest01');
+      }
+      return;
     }
+    if (mapId === 2) {
+      const dTown = Math.hypot(x - 64, z - 19);
+      if (dTown < 88) {
+        this.playMusic('bgm_town03');
+      } else if (dTown > 125) {
+        this.playMusic('bgm_begin01');
+      }
+      return;
+    }
+    this.playMusic(this.getTrackForMap(mapId, bgm, faction, x, z));
   }
 
   private updateLoopElement(
@@ -379,12 +458,14 @@ class SoundEngine {
     this.ambFire = fiRes.audio;
     this.fireVol = fiRes.vol;
 
-    this.birdTimer -= clampedDt;
-    if (this.birdTimer <= 0) {
-      this.birdTimer = 7 + Math.random() * 11;
-      const birds = ['bg_bird0001', 'bg_bird0002', 'bg_bird0004'];
-      const pick = birds[Math.floor(Math.random() * birds.length)];
-      this.playOgg(`/shaiya/sound/${pick}.ogg`, info.swimming ? 0.2 : 0.35, undefined, 'ambient');
+    if (this.worldKind === 'field') {
+      this.birdTimer -= clampedDt;
+      if (this.birdTimer <= 0) {
+        this.birdTimer = 7 + Math.random() * 11;
+        const birds = ['bg_bird0001', 'bg_bird0002', 'bg_bird0004'];
+        const pick = birds[Math.floor(Math.random() * birds.length)];
+        this.playOgg(`/shaiya/sound/${pick}.ogg`, info.swimming ? 0.2 : 0.35, undefined, 'ambient');
+      }
     }
 
     this.frogTimer -= clampedDt;
@@ -496,7 +577,11 @@ class SoundEngine {
   }
 
   public playHeal() {
-    this.playOgg('/shaiya/sound/fx/ui_etainbless01.ogg', 0.65, () => this.playPotion());
+    this.playOgg('/shaiya/sound/fx/ef_dmg_heal01.ogg', 0.65, () => this.playPotion());
+  }
+
+  public playGoddessBlessing() {
+    this.playOgg('/shaiya/sound/fx/ui_etainbless01.ogg', 0.65, () => this.playHeal());
   }
 
   private soundStemForWeapon(weaponClass: string, attackStyle: 'melee' | 'arrow' | 'magic'): string {
@@ -600,8 +685,12 @@ class SoundEngine {
     this.playOgg('/shaiya/sound/fx/ui_itemdrop1.ogg', 0.6);
   }
 
+  public playPurchase() {
+    this.playOgg('/shaiya/sound/fx/ui_pay001.ogg', 0.6, () => this.playUiClick());
+  }
+
   public playPotion() {
-    this.playOgg('/shaiya/sound/fx/ui_pay001.ogg', 0.55, () => {
+    this.playOgg('/shaiya/sound/fx/ch_potion01.ogg', 0.6, () => {
       const ctx = this.ensureCtx();
       if (!ctx) return;
       const now = ctx.currentTime;

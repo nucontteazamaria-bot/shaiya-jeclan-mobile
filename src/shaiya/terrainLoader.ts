@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { BinaryReader } from './binUtils';
+import { getRealMinimapUrl } from './realMinimaps';
 import { loadStxDetailPack, pickDonorFieldId } from './shaiyaFallbackTextures';
 
 const FIELD_BIN_ALIASES: Record<number, number> = {
@@ -365,7 +366,9 @@ async function buildProceduralTerrain(
     const mesh = new THREE.Mesh(geometry, material);
     mesh.frustumCulled = false;
 
-    const minimapUrl = buildMinimapDataUrl(alphaBytes, aSize, aCount, lightBytes, lSize);
+    const minimapUrl =
+      getRealMinimapUrl(mapId) ??
+      buildMinimapDataUrl(alphaBytes, aSize, aCount, lightBytes, lSize);
 
     return {
       dim,
@@ -423,7 +426,7 @@ async function buildProceduralTerrain(
     hHalf,
     heights,
     mesh,
-    minimapUrl: mmCanvas.toDataURL('image/png'),
+    minimapUrl: getRealMinimapUrl(mapId) ?? mmCanvas.toDataURL('image/png'),
     getHeight: (x: number, z: number) => sampleTerrainHeight(heights, dim, cell, hHalf, x, z),
     dispose: () => {
       geometry.dispose();
@@ -564,7 +567,9 @@ export async function loadShaiyaTerrain(
   const mesh = new THREE.Mesh(geometry, material);
   mesh.frustumCulled = false;
 
-  const minimapUrl = buildMinimapDataUrl(alphaBytes, aSize, aCount, lightBytes, lSize);
+  const minimapUrl =
+    getRealMinimapUrl(requestedId) ??
+    buildMinimapDataUrl(alphaBytes, aSize, aCount, lightBytes, lSize);
 
   return {
     dim,

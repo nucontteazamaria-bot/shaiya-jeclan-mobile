@@ -185,7 +185,7 @@ export const WORLD_NPCS: NpcDef[] = [
   {
     id: 'npc_erina_goddess_gk',
     name: 'Yoanna House',
-    title: '[GateKeeper · Jardín de la Diosa]',
+    title: '[GateKeeper · Salón de Bodas]',
     modelUrl: '/shaiya/npc_NPC_Ashilry_001.bin',
     x: -194,
     z: 515,
@@ -195,7 +195,7 @@ export const WORLD_NPCS: NpcDef[] = [
     npcType: 2,
     npcTypeId: 17,
     greeting:
-      'La Diosa Etain aguarda. Puedo enviarte al Jardín de la Diosa (Mapa 59) al instante.',
+      'La Capilla Ceremonial te espera. Puedo enviarte al Salón de Bodas (Mapa 59) al instante.',
   },
 ];
 
@@ -518,17 +518,17 @@ function enrichNpc(n: NpcDef): NpcDef {
       ...n,
       name: 'Formica Ern',
       role: 'guide',
-      title: '[GateKeeper · Jardín de la Diosa]',
+      title: '[GateKeeper · Salón de Bodas]',
       npcType: 2,
       npcTypeId: 13,
-      greeting: '¿Quieres viajar al Jardín de la Diosa (Mapa 61) o a Gliter? Puedo enviarte ahora.',
+      greeting: '¿Quieres viajar al Salón de Bodas (Mapa 61) o a Gliter? Puedo enviarte ahora.',
     };
   }
   if (/yoanna house/i.test(n.name)) {
     return {
       ...n,
       role: 'guide',
-      title: '[GateKeeper · Jardín de la Diosa]',
+      title: '[GateKeeper · Salón de Bodas]',
       npcType: 2,
       npcTypeId: 17,
     };
@@ -619,7 +619,7 @@ export function getNpcsForMap(mapId: number): NpcDef[] {
     out.push({
       id: 'm35_yoanna_gk',
       name: 'Yoanna House',
-      title: '[GateKeeper · Jardín de la Diosa]',
+      title: '[GateKeeper · Salón de Bodas]',
       modelUrl: '/shaiya/npc_NPC_Ashilry_001.bin',
       x: cx + 10,
       z: cz - 4,
@@ -628,14 +628,14 @@ export function getNpcsForMap(mapId: number): NpcDef[] {
       role: 'guide',
       npcType: 2,
       npcTypeId: 17,
-      greeting: 'Puedo enviarte al Jardín de la Diosa (Mapa 59) cuando lo desees.',
+      greeting: 'Puedo enviarte al Salón de Bodas (Mapa 59) cuando lo desees.',
     });
   }
   if (mapId === 2 && !out.some((n) => n.npcTypeId === 13)) {
     out.push({
       id: 'm2_formica_gk',
       name: 'Formica Ern',
-      title: '[GateKeeper · Jardín de la Diosa]',
+      title: '[GateKeeper · Salón de Bodas]',
       modelUrl: '/shaiya/npc_MPC_hu_old1.bin',
       x: cx + 9,
       z: cz - 5,
@@ -644,7 +644,7 @@ export function getNpcsForMap(mapId: number): NpcDef[] {
       role: 'guide',
       npcType: 2,
       npcTypeId: 13,
-      greeting: 'Puedo enviarte al Jardín de la Diosa (Mapa 61) cuando lo desees.',
+      greeting: 'Puedo enviarte al Salón de Bodas (Mapa 61) cuando lo desees.',
     });
   }
 
