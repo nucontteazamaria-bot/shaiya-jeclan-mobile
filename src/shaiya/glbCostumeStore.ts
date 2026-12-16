@@ -245,3 +245,128 @@ export async function deleteCustomGlbCostume(id: string): Promise<void> {
     tx.onerror = () => reject(tx.error);
   });
 }
+
+export async function upsertPatchGlbBuffer(params: {
+  id: string;
+  fileName: string;
+  buffer: ArrayBuffer;
+  name?: string;
+}): Promise<CustomGlbCostumeMeta> {
+  validateGlbMagic(params.buffer, params.fileName);
+  const db = await openDb();
+  memoryBufferCache.set(params.id, params.buffer);
+  return await new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    const getReq = store.get(params.id);
+    getReq.onsuccess = () => {
+      const existing = getReq.result as CustomGlbCostumeEntry | undefined;
+      const entry: CustomGlbCostumeEntry = existing
+        ? {
+            ...existing,
+            fileName: params.fileName,
+            sizeBytes: params.buffer.byteLength,
+            buffer: params.buffer,
+          }
+        : {
+            id: params.id,
+            name: params.name || cleanDisplayName(params.fileName),
+            fileName: params.fileName,
+            sizeBytes: params.buffer.byteLength,
+            scale: 1,
+            offsetY: 0,
+            rotYDeg: 0,
+            rigMode: 'auto',
+            hideBaseArmor: true,
+            hideHead: true,
+            weaponOffsetX: 0,
+            weaponOffsetY: 0,
+            weaponOffsetZ: 0,
+            weaponRotX: 0,
+            weaponRotY: 0,
+            weaponRotZ: 0,
+            weaponScale: 1,
+            swapWeaponHand: false,
+            shieldOffsetX: 0,
+            shieldOffsetY: 0,
+            shieldOffsetZ: 0,
+            shieldRotX: 0,
+            shieldRotY: 0,
+            shieldRotZ: 0,
+            shieldScale: 1,
+            wingsOffsetX: 0,
+            wingsOffsetY: 0,
+            wingsOffsetZ: 0,
+            wingsRotX: 0,
+            wingsRotY: 0,
+            wingsRotZ: 0,
+            wingsScale: 1,
+            faceLightIntensity: 0,
+            faceLightY: 0,
+            faceLightZ: 0,
+            glbBrightness: 1,
+            glbContrast: 1,
+            glbSaturation: 1,
+            glbColorHex: '#ffffff',
+            createdAt: Date.now(),
+            buffer: params.buffer,
+          };
+      store.put(entry);
+      tx.oncomplete = () => resolve(stripBuffer(entry));
+    };
+    getReq.onerror = () => reject(getReq.error);
+  });
+}
+
+export async function publishSharedGlbBuffer(
+  meta: CustomGlbCostumeMeta,
+  explicitBuffer?: ArrayBuffer
+): Promise<boolean> {
+  try {
+    const buf = explicitBuffer ?? (await getCustomGlbBuffer(meta.id));
+    if (!buf || buf.byteLength < 12) return false;
+    const res = await fetch('/api/glb-share', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'x-glb-meta': encodeURIComponent(JSON.stringify(meta)),
+      },
+      body: buf,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function ensureSharedGlbBuffer(
+  meta: CustomGlbCostumeMeta,
+  hostHint?: string
+): Promise<ArrayBuffer | null> {
+  const local = await getCustomGlbBuffer(meta.id);
+  if (local) return local;
+
+  const tryUrls = [`/api/glb-share/${encodeURIComponent(meta.id)}`];
+  if (meta.fileName) {
+    const qs = hostHint ? `?host=${encodeURIComponent(hostHint)}` : '';
+    tryUrls.push(`/api/patch-mobile/file/${encodeURIComponent(meta.fileName)}${qs}`);
+  }
+
+  for (const url of tryUrls) {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) continue;
+      const buf = await res.arrayBuffer();
+      if (buf.byteLength >= 12) {
+        const dv = new DataView(buf, 0, 4);
+        if (dv.getUint32(0, true) === 0x46546c67) {
+          memoryBufferCache.set(meta.id, buf);
+          return buf;
+        }
+      }
+    } catch {
+      // try next URL
+    }
+  }
+  return null;
+}

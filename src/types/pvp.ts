@@ -1,4 +1,4 @@
-import { ArmorTier, CharacterPrefix, CostumeId, FactionId, MountId, WingsId } from './shaiya';
+import { ArmorTier, CharacterPrefix, CostumeId, CustomGlbCostumeMeta, FactionId, MountId, WingsId } from './shaiya';
 
 export interface PlayerNetState {
   id: string;
@@ -25,6 +25,7 @@ export interface PlayerNetState {
   costumeId?: CostumeId | null;
   wingsId?: WingsId | null;
   mountId?: MountId | null;
+  costumeGlbMeta?: CustomGlbCostumeMeta | null;
   mounted?: boolean;
   dead: boolean;
 }

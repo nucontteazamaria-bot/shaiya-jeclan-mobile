@@ -322,6 +322,17 @@ export const SHOP_CATALOG: ShopCatalogItem[] = [
     accent: '#3b82f6',
   },
   {
+    id: 'shop_sp_pot',
+    name: 'Poción de Resistencia SP (x10)',
+    price: 1200,
+    kind: 'potion_sp',
+    qty: 10,
+    spriteSheet: 'icon_somo',
+    spriteCell: 38,
+    description: 'Recupera +150 SP de combate al instante (Acceso rápido C).',
+    accent: '#facc15',
+  },
+  {
     id: 'shop_wpn_01',
     name: 'Espada Bastión (1M)',
     price: 4500,

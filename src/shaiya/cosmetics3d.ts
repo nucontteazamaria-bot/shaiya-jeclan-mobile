@@ -413,6 +413,7 @@ export type CostumeArmorSlotKey = 'upper' | 'lower' | 'hand' | 'foot' | 'helmet'
 export interface CostumeArmorSpec {
   slots: Partial<Record<CostumeArmorSlotKey, string>>;
   hiddenSlots: (2 | 3 | 4 | 5 | 6)[];
+  sourcePrefix: string;
 }
 
 export function getCostumeArmorSpec(costumeId: CostumeId, prefix: string): CostumeArmorSpec {
@@ -429,6 +430,7 @@ export function getCostumeArmorSpec(costumeId: CostumeId, prefix: string): Costu
           helmet: base('helmet'),
         },
         hiddenSlots: [],
+        sourcePrefix: pf,
       };
     case 'costume_infernal':
       return {
@@ -438,6 +440,7 @@ export function getCostumeArmorSpec(costumeId: CostumeId, prefix: string): Costu
           helmet: base('helmet'),
         },
         hiddenSlots: [3, 5],
+        sourcePrefix: pf,
       };
     case 'costume_shadow':
       if (pf === 'elwr' || pf === 'viwr') {
@@ -448,6 +451,7 @@ export function getCostumeArmorSpec(costumeId: CostumeId, prefix: string): Costu
             helmet: base('helmet'),
           },
           hiddenSlots: [3, 5],
+          sourcePrefix: pf,
         };
       }
       return {
@@ -457,6 +461,7 @@ export function getCostumeArmorSpec(costumeId: CostumeId, prefix: string): Costu
           helmet: base('helmet'),
         },
         hiddenSlots: [3],
+        sourcePrefix: pf,
       };
     case 'costume_frost':
       return {
@@ -467,12 +472,15 @@ export function getCostumeArmorSpec(costumeId: CostumeId, prefix: string): Costu
           helmet: base('helmet'),
         },
         hiddenSlots: pf === 'elwr' || pf === 'viwr' ? [] : [3],
+        sourcePrefix: pf,
       };
     default: {
       const dlc = DLC_COSTUME_SLOTS[costumeId as ExtraCostumeId];
-      if (!dlc) return { slots: {}, hiddenSlots: [] };
-      const slots = dlc[pf] ?? dlc.humf ?? {};
-      return { slots, hiddenSlots: [] };
+      if (!dlc) return { slots: {}, hiddenSlots: [], sourcePrefix: pf };
+      const hasPf = Boolean(dlc[pf]);
+      const slots = hasPf ? dlc[pf]! : (dlc.humf ?? {});
+      const sourcePrefix = hasPf ? pf : 'humf';
+      return { slots, hiddenSlots: [], sourcePrefix };
     }
   }
 }

@@ -8,6 +8,7 @@ import {
   loadArmorPiece,
   loadChrModel,
   loadWeaponModel,
+  remapArmorPartToModel,
   WeaponModelData,
 } from '../shaiya/chrLoader';
 import {
@@ -314,9 +315,13 @@ export const CharacterPedestalPreview: React.FC<CharacterPedestalPreviewProps> =
           : `/shaiya/armor_${prefix}_foot_${armorTier}.bin`;
         const helmetUrl = costumeSpec?.slots.helmet ?? (helmetEnabled ? `/shaiya/armor_${prefix}_helmet_20.bin` : null);
 
-        const [mdl, upper, lower, hand, foot, helmet, wpn, shd, wingsRes, petRes, mountRes] =
+        const needsRemap = costumeSpec && costumeSpec.sourcePrefix !== prefix;
+        const [mdl, srcMdl, upperRaw, lowerRaw, handRaw, footRaw, helmetRaw, wpn, shd, wingsRes, petRes, mountRes] =
           await Promise.all([
             loadChrModel(`/shaiya/character_${prefix}.bin`),
+            needsRemap
+              ? loadChrModel(`/shaiya/character_${costumeSpec.sourcePrefix}.bin`).catch(() => null)
+              : Promise.resolve(null),
             loadArmorPiece(upperUrl).catch(() => null),
             lowerUrl ? loadArmorPiece(lowerUrl).catch(() => null) : Promise.resolve(null),
             handUrl ? loadArmorPiece(handUrl).catch(() => null) : Promise.resolve(null),
@@ -330,6 +335,7 @@ export const CharacterPedestalPreview: React.FC<CharacterPedestalPreviewProps> =
           ]);
         if (disposed) {
           mdl.dispose();
+          srcMdl?.dispose();
           wpn?.dispose();
           shd?.dispose();
           wingsRes?.entity.dispose();
@@ -340,6 +346,15 @@ export const CharacterPedestalPreview: React.FC<CharacterPedestalPreviewProps> =
           mountRes?.model.dispose();
           return;
         }
+        const remapIfNeeded = (part: typeof upperRaw) =>
+          part && srcMdl && costumeSpec ? remapArmorPartToModel(part, srcMdl, mdl) : part;
+        const upper = remapIfNeeded(upperRaw);
+        const lower = remapIfNeeded(lowerRaw);
+        const hand = remapIfNeeded(handRaw);
+        const foot = remapIfNeeded(footRaw);
+        const helmet = remapIfNeeded(helmetRaw);
+        srcMdl?.dispose();
+
         modelData = mdl;
         weaponData = wpn;
         shieldData = shd;

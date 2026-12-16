@@ -413,7 +413,11 @@ function mapServerItemKind(type: number, effect: number, slot: number): Inventor
   if (type === 121) return 'wings';
   if (type === 150) return 'costume';
   if (type === 42) return 'mount';
-  if (type === 25 && (slot === 0 || effect === 1)) return 'potion_hp';
+  if (type === 25) {
+    if (slot === 0 || effect === 1) return 'potion_hp';
+    if (slot === 1 || effect === 2) return 'potion_mp';
+    return 'potion_sp';
+  }
   return 'utility';
 }
 

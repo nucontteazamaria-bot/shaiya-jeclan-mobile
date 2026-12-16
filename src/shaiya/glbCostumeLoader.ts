@@ -1518,7 +1518,14 @@ function buildRetargetGlbInstance(
     const dot = THREE.MathUtils.clamp(curDir.dot(targetDir), -1, 1);
     if (dot > 0.999) return;
 
-    const deltaWorld = new THREE.Quaternion().setFromUnitVectors(curDir, targetDir);
+    const deltaWorld = new THREE.Quaternion();
+    if (dot < -0.995) {
+      const refAxis = Math.abs(curDir.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+      const ortho = new THREE.Vector3().crossVectors(curDir, refAxis).normalize();
+      deltaWorld.setFromAxisAngle(ortho, Math.PI);
+    } else {
+      deltaWorld.setFromUnitVectors(curDir, targetDir);
+    }
     const parentWorldQ = new THREE.Quaternion();
     bParent.getWorldQuaternion(parentWorldQ);
     const newWorldQ = deltaWorld.multiply(parentWorldQ);
@@ -1961,8 +1968,8 @@ function buildRetargetGlbInstance(
     };
   };
 
-  const handPosXBone = roleBones.handPosX ?? roleBones.forearmPosX ?? null;
-  const handNegXBone = roleBones.handNegX ?? roleBones.forearmNegX ?? null;
+  const handPosXBone = roleBones.handPosX ?? null;
+  const handNegXBone = roleBones.handNegX ?? null;
   const handGripPosX = analyzeAndRegisterHandGrip('posX', handPosXBone, roleBones.forearmPosX ?? null);
   const handGripNegX = analyzeAndRegisterHandGrip('negX', handNegXBone, roleBones.forearmNegX ?? null);
 

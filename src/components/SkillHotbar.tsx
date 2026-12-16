@@ -63,8 +63,6 @@ interface SkillHotbarProps {
   cooldowns: Record<string, number>;
   playerMp: number;
   playerSp: number;
-  hpPotQty: number;
-  mpPotQty: number;
   layout: SkillHotbarLayoutState;
   onChangeLayout: (
     next:
@@ -74,7 +72,6 @@ interface SkillHotbarProps {
   onTogglePage: () => void;
   onToggleCollapse: () => void;
   onTriggerSkill: (skillId: string) => void;
-  onUseQuickPotion: (kind: 'hp' | 'mp') => void;
   onClearSlot?: (slotIndex: number) => void;
 }
 
@@ -86,14 +83,11 @@ export const SkillHotbar: React.FC<SkillHotbarProps> = ({
   cooldowns,
   playerMp,
   playerSp,
-  hpPotQty,
-  mpPotQty,
   layout,
   onChangeLayout,
   onTogglePage,
   onToggleCollapse,
   onTriggerSkill,
-  onUseQuickPotion,
   onClearSlot,
 }) => {
   const { lang, t } = useI18n();
@@ -448,39 +442,7 @@ export const SkillHotbar: React.FC<SkillHotbarProps> = ({
           </div>
         )}
 
-        {/* Collapse + Quick Potions Z / X */}
-        <div
-          className={`flex ${
-            isVertical ? 'flex-row' : 'flex-col'
-          } items-center gap-[2px] shrink-0`}
-        >
-          <button
-            type="button"
-            data-no-drag="1"
-            onClick={() => onUseQuickPotion('hp')}
-            title={t('hud.hpPotTitle')}
-            className="relative w-[20px] h-[20px] min-[400px]:w-[22px] min-[400px]:h-[22px] lg:w-[27px] lg:h-[27px] bg-[#170d0d] border border-[#5d4a28] rounded-sm flex items-center justify-center hover:border-[#e57373] active:scale-95 overflow-hidden"
-          >
-            <ShaiyaSpriteIcon sheet="icon_somo" cell={29} className="w-full h-full block" />
-            <span className="absolute bottom-0 right-[1px] text-[6px] lg:text-[7px] leading-none font-shaiya-num text-[#e6d6b3] bg-black/80 px-[1px] rounded-tl">
-              Z·{hpPotQty}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            data-no-drag="1"
-            onClick={() => onUseQuickPotion('mp')}
-            title={t('hud.mpPotTitle')}
-            className="relative w-[20px] h-[20px] min-[400px]:w-[22px] min-[400px]:h-[22px] lg:w-[27px] lg:h-[27px] bg-[#0d121d] border border-[#5d4a28] rounded-sm flex items-center justify-center hover:border-[#60a5fa] active:scale-95 overflow-hidden"
-          >
-            <ShaiyaSpriteIcon sheet="icon_somo" cell={35} className="w-full h-full block" />
-            <span className="absolute bottom-0 right-[1px] text-[6px] lg:text-[7px] leading-none font-shaiya-num text-[#e6d6b3] bg-black/80 px-[1px] rounded-tl">
-              X·{mpPotQty}
-            </span>
-          </button>
-        </div>
-
+        {/* Collapse toggle */}
         <button
           type="button"
           data-no-drag="1"

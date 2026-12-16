@@ -294,12 +294,43 @@ Al inspeccionar directamente los 8 archivos binarios de personajes (`public/shai
    - Extraídos los 97 minimapas reales desde `interface/MiniMap` de Drive: los **78 `.tga` `0x00`** (mazmorras, incluidos los 11 `minimap_d_*.png` base) volteados verticalmente (`ffmpeg -vf vflip`) y los **19 `.tga` `0x08`** (campos) conservados sin voltear, eliminando `.tga` temporales y duplicados redundantes.
    - Creado `src/shaiya/realMinimaps.ts` (`REAL_MINIMAP_IDS` con 88 IDs numéricos y `getRealMinimapUrl(mapId)`).
    - Integrado de forma segura usando **`requestedId`** en `loadShaiyaTerrain` y `mapId` en `buildProceduralTerrain` / `loadShaiyaDungeon` / mazmorras procedurales sin tocar los buffers ni shaders de texturas de terreno, y sincronizado `hasMinimapPng` en `gatekeeperData.ts` y `worldCatalogData.ts`.
+   - Alineada la proyección vertical (`imgY`) y marcadores en `src/components/MinimapWidget.tsx` junto con el indicador `ServerStatusButton` en `src/components/HudStatusBars.tsx`.
 3. **Distancia y timing realista de combate cuerpo a cuerpo (`src/game/ShaiyaWorldCanvas.tsx`)**:
    - Ajustados `effectiveRange` (mobs) y `maxRange` (PvP) a distancia física de contacto cuerpo a cuerpo (`1.25–2.10 m`), paso de aproximación reducido a `0.68`, y nueva cola **`pendingMeleeHits`** (`+140 ms`) para aplicar impacto `.EFT`, daño, números flotantes y `playHitImpact` exactamente en el clímax del tajo del arma.
 4. **Audio, SFX separados y BGM por zona (`public/shaiya/sound/`, `src/audio/sfx.ts`, `src/App.tsx`, `src/game/ShaiyaWorldCanvas.tsx`)**:
    - Descargados y convertidos a `.ogg` (`ef_dmg_heal01.ogg`, `ch_potion01.ogg` y **32 pistas `Music/*.ogg`**: `bgm_wedding`, `bgm_town02..09`, `BGM_deatheatertown`, `bgm_begin01`, `bgm_dung01..03`, `bgm_frt01..02`, `bgm_battle02..03`, `bgm_goddess01`, `bgm_pantanassa`, `bgm_Theodores`, `Caelumchakra_1F/2F`, `BGM_WorldCupEvent`, etc.).
    - Separados `playHeal()` (`ef_dmg_heal01.ogg`), `playGoddessBlessing()` (`ui_etainbless01.ogg`), `playPotion()` (`ch_potion01.ogg`) y `playPurchase()` (`ui_pay001.ogg` en tienda NPC y WebMall).
    - Implementado `getTrackForMap` + `updateMusicZone` activo en todos los mapas y `setEnvironmentKind('dungeon')` para silenciar viento/pájaros exteriores dentro de mazmorras y el Salón de Bodas.
+
+---
+
+## Cambio 19 — Remapeo anatómico de trajes, actualizador `patch_mobile`, trajes `.GLB` multijugador, barras rápidas separadas y comandos GM
+
+### Causa raíz detectada
+1. **Distorsión en trajes Shaiya multi-esqueleto y `.GLB`**:
+   - Los trajes/armaduras DLC o con prefijo de respaldo distinto al esqueleto del personaje (`humf` sobre `elmm`, `dewf`, `vimm`, etc.) aplicaban matrices `invBind` directamente sobre huesos distintos, deformando extremidades y torso.
+   - En `.GLB` (`glbCostumeLoader.ts`), usar el antebrazo (`forearm`) como respaldo cuando no existía hueso `hand` causaba estiramientos y rotaciones antiparalelas (`dot < -0.995`) al alinear extremidades.
+2. **Falta de sincronización `patch_mobile` y visibilidad `.GLB` multijugador**:
+   - El cliente no consultaba `/shaiya/patch_mobile` del servidor XAMPP ni compartía los metadatos/binarios `.GLB` entre jugadores conectados.
+3. **Barras rápidas y comandos GM**:
+   - Las pociones estaban incrustadas dentro de `SkillHotbar` sin tecla/poción `SP (C)` independiente ni barra de cambio rápido de 4 huecos con intercambio automático.
+   - Varios comandos GM (`/set`, `/item`, `/give`, `/move`, `/warp`, `/tp`, `/heal`, `/nt`, `/cmds`, o comandos sin argumentos) no se reconocían o se filtraban al chat público.
+
+### Solución aplicada
+1. **Corrección de distorsión en trajes (`src/shaiya/chrLoader.ts`, `cosmetics3d.ts`, `glbCostumeLoader.ts`, `ShaiyaWorldCanvas.tsx`, `CharacterPedestalPreview.tsx`)**:
+   - `getCostumeArmorSpec()` devuelve `sourcePrefix`; `evaluateModelIdleWorld()` + `remapArmorPartToModel()` remapean vértices, normales e `invBind` desde el esqueleto origen al esqueleto destino cuando difieren.
+   - `glbCostumeLoader.ts`: elimina el respaldo de antebrazo como mano (`handPosXBone`/`handNegXBone`) y añade guardia antiparalela ortogonal en `alignLimbBone()`.
+2. **Actualizador desde servidor `patch_mobile` (`server.ts`, `src/shaiya/patchMobileUpdater.ts`, `src/shaiya/glbCostumeStore.ts`, `src/components/GameWindows.tsx`)**:
+   - Endpoints `/api/patch-mobile/manifest` y `/api/patch-mobile/file/:fileName` (proxy directo a `http://<host>/shaiya/patch_mobile/` con respaldo local `C:\xampp\htdocs\shaiya\patch_mobile` y `./public/patch_mobile`).
+   - `syncPatchMobileFromServer()` descarga e indexa nuevos `.glb` en IndexedDB y mapas/audio/datos en Cache Storage (`shaiya-patch-mobile-v1`), con sincronización automática al iniciar sesión y botón manual en **Mall `.GLB`** y **Opciones**.
+3. **Trajes `.GLB` visibles entre jugadores (`server.ts`, `src/types/pvp.ts`, `src/net/pvpClient.ts`, `ShaiyaWorldCanvas.tsx`, `src/App.tsx`)**:
+   - Subida compartida vía `POST /api/glb-share` / descarga vía `GET /api/glb-share/:id`, campo `costumeGlbMeta` en `PlayerNetState`, eventos WebSocket `join` y `appearance_update` -> `player_updated`, y renderizado `GlbCostumeInstance` por frame sobre jugadores remotos.
+4. **Barra de pociones separada + Barra de 4 huecos de cambio rápido (`src/components/QuickActionBars.tsx`, `SkillHotbar.tsx`, `npcPortalData.ts`, `shaiyaClient.ts`, `src/App.tsx`)**:
+   - Retirados los botones incrustados `Z/X` de `SkillHotbar`.
+   - `QuickPotionsBar` (`HP (Z)`, `MP (X)`, `SP (C)`, arrastrable y bloqueable) y `ElementSwapBar` (4 huecos para armas/pecho/trajes/escudos con botón `✎` táctil y swap atómico: al equipar un ítem, el que estaba equipado vuelve a ese hueco) colocadas sobre el botón de **Montura ON/OFF**.
+   - Añadida `Poción de Resistencia SP` al inventario inicial, catálogo de tienda (`shop_sp_pot`) y mapeo `type === 25` de servidor (`shaiyaClient.ts`).
+5. **Comandos GM reparados (`src/App.tsx`)**:
+   - Soporte completo para `/xset`/`/set`, `/xgetitem`/`/getitem`/`/item`/`/give`, `/cmove`/`/move`/`/warp`, `/bmove`/`/tp`, `/xcure`/`/heal`, `/notice`/`/nt`, `/gmnotice`, `/asummon`, `/xcall`, `/pvpon`, `/pvpoff`, `/iclear`, `/eclear`, `/watch`, `/kick`, `/xban`, `/aban`, `/gmhelp`/`/cmds`/`/help`, normalización de prefijo `[GM]` al apuntarse a sí mismo y bloqueo de fugas `/` al chat público.
 
 ---
 
@@ -317,5 +348,4 @@ npm run android:sync
 npm run android:apk
 ```
 *(En GitHub Actions también se genera automáticamente mediante `.github/workflows/android-apk.yml`).*
-
 

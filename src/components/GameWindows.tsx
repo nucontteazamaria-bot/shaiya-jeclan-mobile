@@ -166,6 +166,9 @@ interface GameWindowsProps {
   onSelectCustomGlb?: (id: string | null) => void;
   onUpdateCustomGlb?: (id: string, patch: Partial<CustomGlbCostumeMeta>) => void;
   onDeleteCustomGlb?: (id: string) => void;
+  patchSyncBusy?: boolean;
+  patchSyncStatus?: string;
+  onSyncPatchMobile?: () => void;
   quests: QuestEntry[];
   guild: GuildState;
   touchControlsEnabled: boolean;
@@ -279,6 +282,9 @@ export const GameWindows: React.FC<GameWindowsProps> = ({
   onSelectCustomGlb,
   onUpdateCustomGlb,
   onDeleteCustomGlb,
+  patchSyncBusy = false,
+  patchSyncStatus = '',
+  onSyncPatchMobile,
   quests,
   guild,
   touchControlsEnabled,
@@ -840,6 +846,29 @@ export const GameWindows: React.FC<GameWindowsProps> = ({
                   {glbError && (
                     <div className="px-2 py-1 rounded-sm bg-[#451a1a] border border-[#b91c1c] text-[10.5px] text-[#fecaca]">
                       {glbError}
+                    </div>
+                  )}
+
+                  {onSyncPatchMobile && (
+                    <div className="shaiya-subbox p-2 flex flex-wrap items-center justify-between gap-2 border border-[#5d4a26] bg-[#12161d]/90 rounded-sm">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[11px] font-bold text-[#93c5fd]">
+                          🔄 {L('Actualizador del Servidor (patch_mobile)', 'Server Updater (patch_mobile)', 'Actualizare Server (patch_mobile)')}
+                        </div>
+                        <div className="text-[9.5px] text-[#cbd5e1] truncate">
+                          {patchSyncStatus || L('Descarga automática de .GLB, mapas y audio desde /shaiya/patch_mobile', 'Downloads .GLB costumes, maps and audio from /shaiya/patch_mobile', 'Descarcă .GLB, hărți și audio din /shaiya/patch_mobile')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={patchSyncBusy}
+                        onClick={onSyncPatchMobile}
+                        className="shaiya-btn px-2.5 py-1 text-[10.5px] font-semibold rounded-sm text-[#bfdbfe] shrink-0 disabled:opacity-50"
+                      >
+                        {patchSyncBusy
+                          ? L('Actualizando...', 'Updating...', 'Actualizare...')
+                          : L('Buscar Parches GLB', 'Sync patch_mobile', 'Sincronizează')}
+                      </button>
                     </div>
                   )}
 
@@ -3123,6 +3152,30 @@ export const GameWindows: React.FC<GameWindowsProps> = ({
                 <span>{t('opt.orientation.toggle')}</span>
               </button>
             </div>
+
+            {/* Server patch_mobile Updater */}
+            {onSyncPatchMobile && (
+              <div className="shaiya-subbox px-2.5 py-2 space-y-1.5 border border-[#4a5c78]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-[#93c5fd] text-[11px]">
+                      🔄 {L('Actualizador patch_mobile', 'patch_mobile Updater', 'Actualizare patch_mobile')}
+                    </div>
+                    <p className="text-[9.5px] text-[#cbd5e1] truncate">
+                      {patchSyncStatus || L('Sincroniza trajes .GLB, mapas y audio desde XAMPP', 'Sync .GLB costumes, maps and audio from XAMPP', 'Sincronizează .GLB și resurse')}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={patchSyncBusy}
+                    onClick={onSyncPatchMobile}
+                    className="shaiya-btn px-2.5 py-1 rounded-sm text-[10.5px] font-semibold shrink-0 disabled:opacity-50"
+                  >
+                    {patchSyncBusy ? L('Actualizando...', 'Updating...', 'Se actualizează...') : L('Actualizar', 'Update', 'Actualizează')}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Exit Controls */}
             <div className="grid grid-cols-2 gap-1.5 pt-0.5">

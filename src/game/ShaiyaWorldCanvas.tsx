@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { sfx } from '../audio/sfx';
+import { shaiyaClient } from '../net/shaiyaClient';
+import { loadShaiyaEndpoint } from '../net/shaiyaConfig';
 import { FloatingJoystickState, FloatingJoystickWheel } from '../components/TouchOverlay';
 import {
   ArmorSlotId,
@@ -12,10 +14,11 @@ import {
   loadChrModel,
   loadWeaponModel,
   readyClipFor,
+  remapArmorPartToModel,
   WeaponModelData,
 } from '../shaiya/chrLoader';
 import { buildGlbCostumeInstance, GlbCostumeInstance } from '../shaiya/glbCostumeLoader';
-import { getCustomGlbBuffer } from '../shaiya/glbCostumeStore';
+import { ensureSharedGlbBuffer, getCustomGlbBuffer } from '../shaiya/glbCostumeStore';
 import { loadShaiyaDungeon, ShaiyaDungeonData } from '../shaiya/dungeonLoader';
 import { FX_KIND, loadShaiyaEffects, ShaiyaEffectsWorld } from '../shaiya/effectLoader';
 import {
@@ -551,6 +554,12 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
       wingsModel: ChrModelData | null;
       mount: ChrEntityInstance | null;
       mountId: MountId | null;
+      baseArmorSlots: ArmorSlots;
+      baseHiddenSlots: ArmorSlotId[];
+      customGlb: GlbCostumeInstance | null;
+      customGlbTargetModel: ChrModelData | null;
+      customGlbSerial: number;
+      customGlbKey: string;
       armorDispose: {
         geometry: THREE.BufferGeometry;
         ownTexture?: { texture: THREE.DataTexture } | null;
@@ -566,7 +575,21 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
     const remoteEntities = new Map<string, ActiveRemotePlayer>();
     let lastRemoteTagsSnapshot: ProjectedRemotePlayerTag[] = [];
 
+    const remoteGlbKeyOf = (rp: PlayerNetState): string => {
+      const g = rp.costumeGlbMeta;
+      return g
+        ? `${rp.prefix}:${g.id}:${g.scale}:${g.offsetY}:${g.rotYDeg}:${g.rigMode}:${g.hideHead}:${g.hideBaseArmor}`
+        : '';
+    };
+
     const disposeRemoteEntry = (entry: ActiveRemotePlayer) => {
+      entry.customGlbSerial++;
+      entry.customGlbKey = '';
+      entry.customGlbTargetModel = null;
+      if (entry.customGlb) {
+        entry.customGlb.dispose();
+        entry.customGlb = null;
+      }
       if (entry.wings) {
         entry.wings.group.parent?.remove(entry.wings.group);
         entry.wings.dispose();
@@ -596,6 +619,85 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
         ap.ownTexture?.texture.dispose();
       }
       entry.armorDispose = [];
+      entry.baseArmorSlots = {};
+      entry.baseHiddenSlots = [];
+    };
+
+    const syncRemoteCustomGlb = (entry: ActiveRemotePlayer) => {
+      const rp = entry.data;
+      const glb = rp.costumeGlbMeta ?? null;
+      if (entry.entity) {
+        entry.entity.setArmor(applyHiddenMask(entry.baseArmorSlots, entry.baseHiddenSlots, glb));
+      }
+      const nextKey = remoteGlbKeyOf(rp);
+      if (!glb) {
+        entry.customGlbSerial++;
+        entry.customGlbKey = '';
+        entry.customGlbTargetModel = null;
+        if (entry.customGlb) {
+          entry.customGlb.dispose();
+          entry.customGlb = null;
+        }
+        return;
+      }
+      if (!entry.entity || !entry.model) return;
+      if (
+        entry.customGlbKey === nextKey &&
+        entry.customGlb &&
+        entry.customGlbTargetModel === entry.model
+      ) {
+        if (entry.customGlb.group.parent !== entry.entity.group) {
+          entry.entity.group.add(entry.customGlb.group);
+        }
+        entry.customGlb.updateFromChr(entry.entity, glb);
+        return;
+      }
+      const serial = ++entry.customGlbSerial;
+      entry.customGlbKey = nextKey;
+      entry.customGlbTargetModel = null;
+      const targetEntity = entry.entity;
+      const targetModel = entry.model;
+      const hostHint = loadShaiyaEndpoint().host;
+      void ensureSharedGlbBuffer(glb, hostHint)
+        .then((buf) => {
+          if (
+            !buf ||
+            disposed ||
+            remoteEntities.get(rp.id) !== entry ||
+            serial !== entry.customGlbSerial ||
+            entry.entity !== targetEntity ||
+            entry.model !== targetModel
+          ) {
+            return null;
+          }
+          return buildGlbCostumeInstance(buf, targetModel, targetEntity, glb);
+        })
+        .then((inst) => {
+          if (!inst) return;
+          if (
+            disposed ||
+            remoteEntities.get(rp.id) !== entry ||
+            serial !== entry.customGlbSerial ||
+            entry.entity !== targetEntity ||
+            entry.model !== targetModel
+          ) {
+            inst.dispose();
+            return;
+          }
+          if (entry.customGlb) {
+            entry.customGlb.dispose();
+          }
+          entry.customGlb = inst;
+          entry.customGlbTargetModel = targetModel;
+          targetEntity.group.add(inst.group);
+          inst.updateFromChr(targetEntity, entry.data.costumeGlbMeta);
+        })
+        .catch(() => {
+          if (serial === entry.customGlbSerial) {
+            entry.customGlbKey = '';
+            entry.customGlbTargetModel = null;
+          }
+        });
     };
 
     const spawnRemoteAppearance = async (entry: ActiveRemotePlayer) => {
@@ -619,9 +721,13 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
         const helmUrl = cSpec?.slots.helmet ?? (p.helmetEnabled ? `/shaiya/armor_${p.prefix}_helmet_20.bin` : null);
         const wingsSpec = p.wingsId && WINGS_SPECS[p.wingsId] ? WINGS_SPECS[p.wingsId] : null;
         const mountSpec = p.mountId && MOUNT_SPECS[p.mountId] ? MOUNT_SPECS[p.mountId] : null;
+        const needCrossRemap = Boolean(cSpec && cSpec.sourcePrefix !== p.prefix);
 
-        const [mdl, upper, lower, hand, foot, helmet, wpn, shd, wngMdl, mntMdl] = await Promise.all([
+        const [mdl, srcMdl, upperRaw, lowerRaw, handRaw, footRaw, helmetRaw, wpn, shd, wngMdl, mntMdl] = await Promise.all([
           loadChrModel(`/shaiya/character_${p.prefix}.bin`),
+          needCrossRemap && cSpec
+            ? loadCosmeticModelCached(`/shaiya/character_${cSpec.sourcePrefix}.bin`).catch(() => null)
+            : Promise.resolve(null),
           loadArmorPiece(upperUrl).catch(() => null),
           lowerUrl ? loadArmorPiece(lowerUrl).catch(() => null) : Promise.resolve(null),
           handUrl ? loadArmorPiece(handUrl).catch(() => null) : Promise.resolve(null),
@@ -639,6 +745,12 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
           wngMdl?.dispose();
           return;
         }
+        const upper = upperRaw && srcMdl && cSpec?.slots.upper ? remapArmorPartToModel(upperRaw, srcMdl, mdl) : upperRaw;
+        const lower = lowerRaw && srcMdl && cSpec?.slots.lower ? remapArmorPartToModel(lowerRaw, srcMdl, mdl) : lowerRaw;
+        const hand = handRaw && srcMdl && cSpec?.slots.hand ? remapArmorPartToModel(handRaw, srcMdl, mdl) : handRaw;
+        const foot = footRaw && srcMdl && cSpec?.slots.foot ? remapArmorPartToModel(footRaw, srcMdl, mdl) : footRaw;
+        const helmet = helmetRaw && srcMdl && cSpec?.slots.helmet ? remapArmorPartToModel(helmetRaw, srcMdl, mdl) : helmetRaw;
+
         disposeRemoteEntry(entry);
         const ent = new ChrEntityInstance(mdl, SKY_COLOR);
         const slots: ArmorSlots = { hidden: cSpec?.hiddenSlots };
@@ -647,7 +759,9 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
         if (hand) { slots[4] = hand; entry.armorDispose.push(hand); }
         if (foot) { slots[5] = foot; entry.armorDispose.push(foot); }
         if (helmet) { slots[6] = helmet; entry.armorDispose.push(helmet); }
-        ent.setArmor(slots);
+        entry.baseArmorSlots = slots;
+        entry.baseHiddenSlots = cSpec?.hiddenSlots ?? [];
+        ent.setArmor(applyHiddenMask(entry.baseArmorSlots, entry.baseHiddenSlots, p.costumeGlbMeta));
         if (wpn) ent.attachWeapon(wpn, p.weaponClass, p.weaponClass === '13');
         if (shd) ent.attachShield(shd, p.shieldUrl?.includes('item_19_') ? '19' : p.weaponClass, true);
         if (wngMdl && wingsSpec) {
@@ -657,6 +771,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
             characterEntity: ent,
             wingsEntity: wEnt,
             wingsSpec,
+            customGlb: p.costumeGlbMeta,
           });
           ent.group.add(wEnt.group);
           entry.wings = wEnt;
@@ -688,6 +803,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
         entry.weapon = wpn;
         entry.shield = shd;
         entry.appearKey = key;
+        syncRemoteCustomGlb(entry);
       } catch {
         entry.appearKey = '';
       } finally {
@@ -707,6 +823,8 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
           const nextKey = `${rp.prefix}:${rp.armorTier}:${rp.weaponUrl}:${rp.shieldUrl || ''}:${rp.helmetEnabled}:${rp.costumeId || ''}:${rp.wingsId || ''}:${rp.mountId || ''}`;
           if (existing.appearKey !== nextKey && !existing.loading) {
             void spawnRemoteAppearance(existing);
+          } else if (existing.customGlbKey !== remoteGlbKeyOf(rp)) {
+            syncRemoteCustomGlb(existing);
           }
         } else {
           const gY = worldReady ? getGroundY(rp.x, rp.z, rp.y) : rp.y;
@@ -723,6 +841,12 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
             wingsModel: null,
             mount: null,
             mountId: null,
+            baseArmorSlots: {},
+            baseHiddenSlots: [],
+            customGlb: null,
+            customGlbTargetModel: null,
+            customGlbSerial: 0,
+            customGlbKey: '',
             armorDispose: [],
             dispX: rp.x,
             dispY: initY,
@@ -919,7 +1043,9 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
         tMob.deadStart = nowMs;
         tMob.deadUntil = nowMs + 11000;
         tMob.aggro = false;
-        const expGain = 95 + tMob.level * 48;
+        const isOnline = shaiyaClient.online;
+        const baseExp = 95 + tMob.level * 48;
+        const expGain = isOnline ? baseExp : Math.max(35000, tMob.level * 4500);
         const goldGain = Math.max(8, Math.round(tMob.level * 16 + Math.random() * 14));
         sfx.playMobDeath(tMob.modelName || tMob.modelKey);
         sfx.playItemDrop();
@@ -978,9 +1104,13 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
       const helmetUrl =
         costumeSpec?.slots.helmet ??
         (app.helmetEnabled ? `/shaiya/armor_${app.prefix}_helmet_20.bin` : null);
+      const needCrossRemap = Boolean(costumeSpec && costumeSpec.sourcePrefix !== app.prefix);
       try {
-        const [chrMdl, upper, lower, hand, foot, helmet, wpn, shd] = await Promise.all([
+        const [chrMdl, srcMdl, upperRaw, lowerRaw, handRaw, footRaw, helmetRaw, wpn, shd] = await Promise.all([
           loadChrModel(`/shaiya/character_${app.prefix}.bin`),
+          needCrossRemap && costumeSpec
+            ? loadCosmeticModelCached(`/shaiya/character_${costumeSpec.sourcePrefix}.bin`).catch(() => null)
+            : Promise.resolve(null),
           loadArmorPiece(upperUrl),
           lowerUrl ? loadArmorPiece(lowerUrl) : Promise.resolve(null),
           handUrl ? loadArmorPiece(handUrl) : Promise.resolve(null),
@@ -995,6 +1125,12 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
           shd?.dispose();
           return;
         }
+        const upper = upperRaw && srcMdl && costumeSpec?.slots.upper ? remapArmorPartToModel(upperRaw, srcMdl, chrMdl) : upperRaw;
+        const lower = lowerRaw && srcMdl && costumeSpec?.slots.lower ? remapArmorPartToModel(lowerRaw, srcMdl, chrMdl) : lowerRaw;
+        const hand = handRaw && srcMdl && costumeSpec?.slots.hand ? remapArmorPartToModel(handRaw, srcMdl, chrMdl) : handRaw;
+        const foot = footRaw && srcMdl && costumeSpec?.slots.foot ? remapArmorPartToModel(footRaw, srcMdl, chrMdl) : footRaw;
+        const helmet = helmetRaw && srcMdl && costumeSpec?.slots.helmet ? remapArmorPartToModel(helmetRaw, srcMdl, chrMdl) : helmetRaw;
+
         if (playerEntity) {
           worldRoot.remove(playerEntity.group);
           playerEntity.dispose();
@@ -3321,6 +3457,9 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
           if (rp.wings) {
             const wingAnim = rpMoving ? 'RUN_' : 'IDLE';
             rp.wings.updateAnimation(wingAnim, rp.animTime, true);
+          }
+          if (rp.customGlb) {
+            rp.customGlb.updateFromChr(rp.entity, rp.data.costumeGlbMeta);
           }
         }
         if (rp.data.id === selectedRemotePlayerIdRef.current) {

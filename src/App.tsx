@@ -4,7 +4,7 @@ import { BottomMenuDock, WindowStateMap } from './components/BottomMenuDock';
 import { AutoCombatModal } from './components/AutoCombatModal';
 import { AutoMoveBar, AutoMoveMode, ChatPanel } from './components/ChatPanel';
 import { GameWindows } from './components/GameWindows';
-import { ExpProgressBar, GoddessBlessingBar } from './components/HudStatusBars';
+import { ExpProgressBar, GoddessBlessingBar, ServerStatusButton } from './components/HudStatusBars';
 import { MinimapWidget } from './components/MinimapWidget';
 import { NpcDialogModal, WorldMapPortalModal } from './components/NpcPortalModals';
 import { PlayerHudFrame } from './components/PlayerHudFrame';
@@ -15,6 +15,13 @@ import {
   SkillHotbar,
   SkillHotbarLayoutState,
 } from './components/SkillHotbar';
+import {
+  QuickPotionsBar,
+  ElementSwapBar,
+  POTIONS_LAYOUT_KEY,
+  loadQuickPotionsLayout,
+  QuickPotionsLayoutState,
+} from './components/QuickActionBars';
 import { StartupScreens } from './components/StartupScreens';
 import {
   AutoCombatToggleControl,
@@ -24,7 +31,7 @@ import {
 import { PlayerAppearance, ShaiyaWorldCanvas, WorldActionBridge } from './game/ShaiyaWorldCanvas';
 import { pvpClient } from './net/pvpClient';
 import { shaiyaClient } from './net/shaiyaClient';
-import { ShaiyaEndpointConfig } from './net/shaiyaConfig';
+import { ShaiyaEndpointConfig, loadShaiyaEndpoint } from './net/shaiyaConfig';
 import {
   ActiveDuelHudState,
   DuelEndSummary,
@@ -50,10 +57,12 @@ import {
   deleteCustomGlbCostume,
   getActiveCustomGlbId,
   listCustomGlbCostumes,
+  publishSharedGlbBuffer,
   saveCustomGlbFile,
   setActiveCustomGlbId,
   updateCustomGlbMeta,
 } from './shaiya/glbCostumeStore';
+import { syncPatchMobileFromServer } from './shaiya/patchMobileUpdater';
 import { resolveShaiyaItemMeta } from './shaiya/productListCatalog';
 import {
   ArmorTier,
@@ -547,6 +556,9 @@ export default function App() {
   const [itemMailEntries, setItemMailEntries] = useState<ItemMailEntry[]>(() => createStarterItemMail());
   const [warehouseItems, setWarehouseItems] = useState<InventoryItem[]>([]);
   const [customGlbCostumes, setCustomGlbCostumes] = useState<CustomGlbCostumeMeta[]>([]);
+  const [patchSyncBusy, setPatchSyncBusy] = useState(false);
+  const [patchSyncStatus, setPatchSyncStatus] = useState('');
+  const patchAutoSyncedRef = useRef(false);
 
   const initialSavedChar =
     initialAcc.characters.find((c) => c.id === initialAcc.selectedCharacterId) ??
@@ -614,6 +626,19 @@ export default function App() {
     () => getClassSkillKit('luz_elf_mage').hotbar
   );
   const [cooldowns, setCooldowns] = useState<Record<string, number>>({});
+  const [potionsLayout, setPotionsLayout] = useState<QuickPotionsLayoutState>(loadQuickPotionsLayout);
+  const [quickSwapSlots, setQuickSwapSlots] = useState<(string | null)[]>(() => {
+    if (typeof window === 'undefined') return [null, null, null, null];
+    try {
+      const raw = window.localStorage.getItem('shaiya_quick_swap_slots_v1');
+      if (!raw) return [null, null, null, null];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [null, null, null, null];
+      return [0, 1, 2, 3].map((idx) => (typeof parsed[idx] === 'string' ? parsed[idx] : null));
+    } catch {
+      return [null, null, null, null];
+    }
+  });
 
   useEffect(() => {
     try {
@@ -622,6 +647,22 @@ export default function App() {
       // ignore storage errors
     }
   }, [hotbarLayout]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(POTIONS_LAYOUT_KEY, JSON.stringify(potionsLayout));
+    } catch {
+      // ignore storage errors
+    }
+  }, [potionsLayout]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('shaiya_quick_swap_slots_v1', JSON.stringify(quickSwapSlots));
+    } catch {
+      // ignore storage errors
+    }
+  }, [quickSwapSlots]);
 
   const handleAssignSkillSlot = useCallback((skillId: string, slotIndex: number) => {
     if (slotIndex < 0 || slotIndex >= 20) return;
@@ -1564,6 +1605,7 @@ export default function App() {
       costumeId: liveAppearance.costumeId ?? null,
       wingsId: liveAppearance.wingsId ?? null,
       mountId: liveAppearance.mountId ?? null,
+      costumeGlbMeta: liveAppearance.customGlbCostume ?? null,
       mounted: Boolean(liveAppearance.mounted),
       dead: playerDead,
     }),
@@ -1571,6 +1613,7 @@ export default function App() {
       activeMapId,
       liveAppearance.armorTier,
       liveAppearance.costumeId,
+      liveAppearance.customGlbCostume,
       liveAppearance.helmetEnabled,
       liveAppearance.mountId,
       liveAppearance.mounted,
@@ -2366,7 +2409,22 @@ export default function App() {
 
   useEffect(() => {
     if (!started) return;
+    if (liveAppearance.customGlbCostume) {
+      void publishSharedGlbBuffer(liveAppearance.customGlbCostume);
+    }
     pvpClient.syncJoin(latestNetStateRef.current());
+    pvpClient.sendAppearanceUpdate({
+      prefix: liveAppearance.prefix,
+      armorTier: liveAppearance.armorTier ?? '1',
+      helmetEnabled: Boolean(liveAppearance.helmetEnabled),
+      costumeId: liveAppearance.costumeId ?? null,
+      wingsId: liveAppearance.wingsId ?? null,
+      mountId: liveAppearance.mountId ?? null,
+      weaponUrl: liveAppearance.weaponUrl,
+      weaponClass: liveAppearance.weaponClass,
+      shieldUrl: liveAppearance.shieldUrl ?? null,
+      costumeGlbMeta: liveAppearance.customGlbCostume ?? null,
+    });
   }, [
     started,
     activeMapId,
@@ -2385,6 +2443,7 @@ export default function App() {
     liveAppearance.armorTier,
     liveAppearance.helmetEnabled,
     liveAppearance.costumeId,
+    liveAppearance.customGlbCostume,
     liveAppearance.wingsId,
     liveAppearance.mountId,
     liveAppearance.mounted,
@@ -2731,23 +2790,27 @@ export default function App() {
   );
 
   const useQuickPotion = useCallback(
-    (kind: 'hp' | 'mp') => {
-      const invId = kind === 'hp' ? 'inv_hp_pot' : 'inv_mp_pot';
+    (kind: 'hp' | 'mp' | 'sp') => {
+      const invId =
+        kind === 'hp' ? 'inv_hp_pot' : kind === 'mp' ? 'inv_mp_pot' : 'inv_sp_pot';
       const item =
         inventory.find((i) => i.id === invId && i.qty > 0) ??
         inventory.find(
           (i) =>
             i.qty > 0 &&
             !i.equipped &&
-            typeof i.bag === 'number' &&
-            i.bag >= 1 &&
-            i.bag <= 5 &&
-            (kind === 'hp' ? i.kind === 'potion_hp' : i.kind === 'potion_mp')
+            (kind === 'hp'
+              ? i.kind === 'potion_hp'
+              : kind === 'mp'
+                ? i.kind === 'potion_mp'
+                : i.kind === 'potion_sp')
         );
       if (!item) {
         appendChat(
           'sistema',
-          formatUiText(langRef.current, kind === 'hp' ? 'msg.noPotionsHp' : 'msg.noPotionsMp'),
+          kind === 'sp'
+            ? L('No te quedan pociones de SP.', 'Out of SP potions.', 'Nu mai ai poțiuni SP.')
+            : formatUiText(langRef.current, kind === 'hp' ? 'msg.noPotionsHp' : 'msg.noPotionsMp'),
           '#f87171'
         );
         return;
@@ -2768,13 +2831,13 @@ export default function App() {
       if (kind === 'hp') {
         pvpClient.sendHeal(Math.min(player.maxHp, player.hp + 140));
       }
-      setPlayer((p) =>
-        kind === 'hp'
-          ? { ...p, hp: Math.min(p.maxHp, p.hp + 140) }
-          : { ...p, mp: Math.min(p.maxMp, p.mp + 160), sp: Math.min(p.maxSp, p.sp + 60) }
-      );
+      setPlayer((p) => {
+        if (kind === 'hp') return { ...p, hp: Math.min(p.maxHp, p.hp + 140) };
+        if (kind === 'mp') return { ...p, mp: Math.min(p.maxMp, p.mp + 160), sp: Math.min(p.maxSp, p.sp + 60) };
+        return { ...p, sp: Math.min(p.maxSp, p.sp + 150) };
+      });
     },
-    [appendChat, inventory, networkMode, player.hp, player.maxHp]
+    [L, appendChat, inventory, networkMode, player.hp, player.maxHp]
   );
 
   const handleToggleMount = useCallback(() => {
@@ -3058,6 +3121,9 @@ export default function App() {
           break;
         case 'KeyX':
           useQuickPotion('mp');
+          break;
+        case 'KeyC':
+          useQuickPotion('sp');
           break;
         case 'Digit1':
           if (hotbarSlots[0]) triggerSkill(hotbarSlots[0]);
@@ -3737,6 +3803,101 @@ export default function App() {
     ]
   );
 
+  const handleSyncPatchMobile = useCallback(
+    async (silent = false) => {
+      if (patchSyncBusy) return;
+      setPatchSyncBusy(true);
+      const host = loadShaiyaEndpoint().host || '127.0.0.1';
+      try {
+        const res = await syncPatchMobileFromServer(host, (label) => {
+          setPatchSyncStatus(label);
+        });
+        if (res.glbUpdated.length > 0 || res.updatedFiles.length > 0) {
+          const fresh = await listCustomGlbCostumes();
+          setCustomGlbCostumes(fresh);
+          for (const g of fresh) {
+            if (g.id.startsWith('patch_')) {
+              void publishSharedGlbBuffer(g);
+            }
+          }
+        }
+        if (res.ok) {
+          const summary =
+            res.updatedFiles.length > 0
+              ? L(
+                  `patch_mobile actualizado: ${res.updatedFiles.length} archivo(s) (${res.glbUpdated.length} GLB)`,
+                  `patch_mobile updated: ${res.updatedFiles.length} file(s) (${res.glbUpdated.length} GLB)`,
+                  `patch_mobile actualizat: ${res.updatedFiles.length} fișiere (${res.glbUpdated.length} GLB)`
+                )
+              : L(
+                  `Cliente al día (${res.totalFiles} archivos en patch_mobile)`,
+                  `Client up to date (${res.totalFiles} files in patch_mobile)`,
+                  `Client la zi (${res.totalFiles} fișiere)`
+                );
+          setPatchSyncStatus(summary);
+          if (!silent || res.updatedFiles.length > 0) {
+            appendChat('sistema', `[Updater] ${summary}`, res.updatedFiles.length > 0 ? '#4ade80' : '#93c5fd');
+          }
+        } else if (!silent) {
+          const errMsg = res.error || 'Error conectando a /shaiya/patch_mobile';
+          setPatchSyncStatus(errMsg);
+          appendChat('sistema', `[Updater] ${errMsg}`, '#fca5a5');
+        }
+      } finally {
+        setPatchSyncBusy(false);
+      }
+    },
+    [L, appendChat, patchSyncBusy]
+  );
+
+  useEffect(() => {
+    if (!started || patchAutoSyncedRef.current) return;
+    patchAutoSyncedRef.current = true;
+    void handleSyncPatchMobile(true);
+  }, [handleSyncPatchMobile, started]);
+
+  const handleAssignSwapSlot = useCallback((slotIdx: number, itemId: string | null) => {
+    if (slotIdx < 0 || slotIdx >= 4) return;
+    sfx.playUiClick();
+    setQuickSwapSlots((prev) => {
+      const next = [...prev];
+      while (next.length < 4) next.push(null);
+      next[slotIdx] = itemId;
+      return next;
+    });
+  }, []);
+
+  const handleSwapQuickItem = useCallback(
+    (slotIdx: number) => {
+      const targetId = quickSwapSlots[slotIdx];
+      if (!targetId) return;
+      const targetItem = inventory.find((i) => i.id === targetId);
+      if (!targetItem) return;
+
+      const prevEquipped = inventory.find(
+        (i) => i.kind === targetItem.kind && i.equipped && i.id !== targetItem.id
+      );
+
+      sfx.playPotion();
+      const didEquip = equipGearItem(targetItem);
+      if (!didEquip) return;
+
+      if (prevEquipped) {
+        setQuickSwapSlots((prev) => {
+          const next = [...prev];
+          while (next.length < 4) next.push(null);
+          const otherIdx = next.indexOf(prevEquipped.id);
+          if (otherIdx >= 0 && otherIdx !== slotIdx) {
+            next[otherIdx] = targetItem.id;
+          }
+          next[slotIdx] = prevEquipped.id;
+          return next;
+        });
+      }
+    },
+    [equipGearItem, inventory, quickSwapSlots]
+  );
+
   useEffect(() => {
     let alive = true;
     void listCustomGlbCostumes().then((list) => {
@@ -3746,6 +3907,7 @@ export default function App() {
       if (activeId) {
         const match = list.find((c) => c.id === activeId);
         if (match) {
+          void publishSharedGlbBuffer(match);
           setLiveAppearance((prev) => ({
             ...prev,
             costumeId: undefined,
@@ -3770,6 +3932,7 @@ export default function App() {
       const match = customGlbCostumes.find((c) => c.id === id);
       if (!match) return;
       setActiveCustomGlbId(match.id);
+      void publishSharedGlbBuffer(match);
       setLiveAppearance((prev) => ({
         ...prev,
         costumeId: undefined,
@@ -3787,6 +3950,7 @@ export default function App() {
   const handleUploadCustomGlb = useCallback(
     async (file: File) => {
       const saved = await saveCustomGlbFile(file);
+      await publishSharedGlbBuffer(saved);
       setCustomGlbCostumes((prev) => [saved, ...prev]);
       setActiveCustomGlbId(saved.id);
       setLiveAppearance((prev) => ({
@@ -3813,7 +3977,9 @@ export default function App() {
           ? { ...prev, customGlbCostume: { ...prev.customGlbCostume, ...patch } }
           : prev
       );
-      void updateCustomGlbMeta(id, patch);
+      void updateCustomGlbMeta(id, patch).then((updated) => {
+        if (updated) void publishSharedGlbBuffer(updated);
+      });
     },
     []
   );
@@ -3840,6 +4006,10 @@ export default function App() {
     }
     if (itemId === 'inv_mp_pot') {
       useQuickPotion('mp');
+      return;
+    }
+    if (itemId === 'inv_sp_pot') {
+      useQuickPotion('sp');
       return;
     }
     const item = inventory.find((i) => i.id === itemId);
@@ -3908,8 +4078,13 @@ export default function App() {
     setPlayer((p) => ({ ...p, gold: p.gold - shopItem.price }));
     const locName = translateItemName(shopItem.name, langRef.current);
 
-    if (shopItem.kind === 'potion_hp' || shopItem.kind === 'potion_mp') {
-      const targetId = shopItem.kind === 'potion_hp' ? 'inv_hp_pot' : 'inv_mp_pot';
+    if (shopItem.kind === 'potion_hp' || shopItem.kind === 'potion_mp' || shopItem.kind === 'potion_sp') {
+      const targetId =
+        shopItem.kind === 'potion_hp'
+          ? 'inv_hp_pot'
+          : shopItem.kind === 'potion_mp'
+            ? 'inv_mp_pot'
+            : 'inv_sp_pot';
       const addQty = shopItem.qty ?? 10;
       setInventory((prev) =>
         prev.map((i) => (i.id === targetId ? { ...i, qty: i.qty + addQty } : i))
@@ -4742,21 +4917,29 @@ export default function App() {
       appendChat('sistema', formatUiText(langRef.current, 'msg.cmdEquipCleared'), '#fde047');
       return;
     }
-    if (cmd === '/gmhelp' || cmd === '/gm') {
+    if (cmd === '/gmhelp' || cmd === '/gm' || cmd === '/help' || cmd === '/cmds' || cmd === '/ayuda') {
       appendChat(
         'sistema',
-        '[GM] /xset <pj> <level|gold|statpoint|skillpoint|str|dex|rec|int|wis|luc|exp> <val> · /xgetitem <type> <id> [cant] · /cmove <mapa> [x z] · /bmove <x> <z> [mapa] · /xcure [pj] · /iclear [pj] · /eclear [pj] · /asummon <pj> · /xcall <1|2> · /notice <txt> · /gmnotice <txt> · /pvpon · /pvpoff · /kick <pj> · /alianza <pj>',
+        '[GM] /xset (o /set) [pj] <level|gold|statpoint|skillpoint|str|dex|rec|int|wis|luc|exp> <val> · /xgetitem (o /item, /give) <type> <id> [cant] · /cmove (o /move, /warp) <mapa> [x z] · /bmove (o /tp) <x> <z> [mapa] · /xcure (o /heal) [pj] · /iclear · /eclear · /asummon <pj> · /xcall <1|2> · /notice (o /nt) <txt> · /gmnotice <txt> · /pvpon · /pvpoff · /kick <pj> · /alianza <pj>',
         '#facc15'
       );
       return;
     }
-    if (cmd.startsWith('/xset ')) {
+    const cleanName = (n: string) => n.replace(/^\[(?:GM|ADM|DEV|MOD)\]\s*/i, '').trim().toLowerCase();
+    const isSelfTarget = (t: string) => {
+      if (!t) return true;
+      const tLow = t.trim().toLowerCase();
+      const myLow = player.name.trim().toLowerCase();
+      return tLow === 'yo' || tLow === 'me' || tLow === myLow || cleanName(tLow) === cleanName(myLow);
+    };
+
+    if (cmd === '/xset' || cmd === '/set' || cmd.startsWith('/xset ') || cmd.startsWith('/set ')) {
       const tokens = text.trim().split(/\s+/).slice(1);
       let targetName = player.name;
       let attrRaw = '';
       let valRaw = '';
       if (tokens.length >= 3) {
-        targetName = tokens[0].toLowerCase() === 'yo' ? player.name : tokens[0];
+        targetName = isSelfTarget(tokens[0]) ? player.name : tokens[0];
         attrRaw = tokens[1].toLowerCase();
         valRaw = tokens[2];
       } else if (tokens.length === 2) {
@@ -4768,7 +4951,7 @@ export default function App() {
       if (!attrSpec || !Number.isFinite(val) || val < 0) {
         appendChat(
           'sistema',
-          '[GM] Uso: /xset [personaje] <level|gold|statpoint|skillpoint|str|dex|rec|int|wis|luc|exp|kill|death|grow> <valor>',
+          '[GM] Uso: /xset [personaje] <level|gold|statpoint|skillpoint|str|dex|rec|int|wis|luc|exp|kill|death|grow> <valor> (Ej: /xset level 80)',
           '#fca5a5'
         );
         return;
@@ -4777,7 +4960,7 @@ export default function App() {
       if (networkMode === 'online') {
         shaiyaClient.sendGmXSet(targetName, attrSpec.idx, intVal);
       }
-      if (targetName.toLowerCase() === player.name.toLowerCase()) {
+      if (isSelfTarget(targetName)) {
         setPlayer((p) => {
           const next = { ...p };
           if (attrSpec.label === 'level') {
@@ -4861,16 +5044,29 @@ export default function App() {
           bridgeRef.current?.spawnBuffEffect(`Lv. ${Math.min(80, intVal)}`, '#facc15', 'level_up');
         }
       }
-      appendChat('sistema', `[GM] /xset ${targetName} ${attrSpec.label} = ${intVal}`, '#facc15');
+      appendChat(
+        'sistema',
+        `[GM] /xset ${targetName} ${attrSpec.label} = ${intVal}${networkMode === 'online' ? ' (paquete enviado al server; requiere Status GM en SQL)' : ''}`,
+        '#facc15'
+      );
       return;
     }
-    if (cmd.startsWith('/xgetitem ') || cmd.startsWith('/getitem ')) {
+    if (
+      cmd === '/xgetitem' ||
+      cmd === '/getitem' ||
+      cmd === '/item' ||
+      cmd === '/give' ||
+      cmd.startsWith('/xgetitem ') ||
+      cmd.startsWith('/getitem ') ||
+      cmd.startsWith('/item ') ||
+      cmd.startsWith('/give ')
+    ) {
       const tokens = text.trim().split(/\s+/).slice(1);
       const type = Number(tokens[0]);
       const typeId = Number(tokens[1]);
       const count = tokens[2] !== undefined ? Math.max(1, Math.min(255, Math.floor(Number(tokens[2])))) : 1;
       if (!Number.isFinite(type) || !Number.isFinite(typeId) || type <= 0 || typeId <= 0) {
-        appendChat('sistema', '[GM] Uso: /xgetitem <Type> <TypeID> [Cantidad]', '#fca5a5');
+        appendChat('sistema', '[GM] Uso: /xgetitem <Type> <TypeID> [Cantidad] (Ej: /item 1 15 1)', '#fca5a5');
         return;
       }
       if (networkMode === 'online') {
@@ -4912,10 +5108,17 @@ export default function App() {
       appendChat('sistema', `[GM] Objeto creado: ${meta.name} (${type}:${typeId}) x${count}`, '#86efac');
       return;
     }
-    if (cmd.startsWith('/cmove ')) {
+    if (
+      cmd === '/cmove' ||
+      cmd === '/move' ||
+      cmd === '/warp' ||
+      cmd.startsWith('/cmove ') ||
+      cmd.startsWith('/move ') ||
+      cmd.startsWith('/warp ')
+    ) {
       const parts = cmd.split(/\s+/);
       const mapNum = Number(parts[1]);
-      if (!Number.isNaN(mapNum) && mapNum >= 0) {
+      if (parts[1] !== undefined && !Number.isNaN(mapNum) && mapNum >= 0) {
         const destX = parts[2] !== undefined ? Number(parts[2]) : undefined;
         const destZ = parts[3] !== undefined ? Number(parts[3]) : undefined;
         if (networkMode === 'online') {
@@ -4929,39 +5132,47 @@ export default function App() {
           mapNum,
           Number.isFinite(destX) ? destX : undefined,
           Number.isFinite(destZ) ? destZ : undefined,
-          `Map ${mapNum}`
+          `Map ${mapNum}`,
+          { fromServer: true }
         );
       } else {
         appendChat('sistema', formatUiText(langRef.current, 'msg.cmdCmoveUsage'), '#fca5a5');
       }
       return;
     }
-    if (cmd.startsWith('/bmove ')) {
+    if (cmd === '/bmove' || cmd === '/tp' || cmd.startsWith('/bmove ') || cmd.startsWith('/tp ')) {
       const parts = cmd.split(/\s+/);
       const bx = Number(parts[1]);
       const bz = Number(parts[2]);
       const bMap = parts[3] !== undefined ? Number(parts[3]) : undefined;
       if (!Number.isFinite(bx) || !Number.isFinite(bz)) {
-        appendChat('sistema', '[GM] Uso: /bmove <x> <z> [mapId]', '#fca5a5');
+        appendChat('sistema', '[GM] Uso: /bmove <x> <z> [mapId] (o /tp <x> <z> [mapId])', '#fca5a5');
         return;
       }
       if (networkMode === 'online') {
         shaiyaClient.sendGmBMove(bx, bz, Number.isFinite(bMap) ? bMap : undefined);
       }
       if (Number.isFinite(bMap) && bMap !== activeMapId) {
-        handleTravelToMap(bMap!, bx, bz, `Map ${bMap}`);
+        handleTravelToMap(bMap!, bx, bz, `Map ${bMap}`, { fromServer: true });
       } else {
         bridgeRef.current?.teleportTo(bx, bz);
         appendChat('sistema', `[GM] Teletransportado a X=${bx}, Z=${bz}.`, '#c084fc');
       }
       return;
     }
-    if (cmd === '/xcure' || cmd === '/cure' || cmd.startsWith('/xcure ') || cmd.startsWith('/cure ')) {
-      const targetName = text.trim().replace(/^\/x?cure\s*/i, '').trim();
+    if (
+      cmd === '/xcure' ||
+      cmd === '/cure' ||
+      cmd === '/heal' ||
+      cmd.startsWith('/xcure ') ||
+      cmd.startsWith('/cure ') ||
+      cmd.startsWith('/heal ')
+    ) {
+      const targetName = text.trim().replace(/^\/(?:x?cure|heal)\s*/i, '').trim();
       if (networkMode === 'online') {
         shaiyaClient.sendGmCure(targetName || player.name);
       }
-      if (!targetName || targetName.toLowerCase() === player.name.toLowerCase()) {
+      if (!targetName || isSelfTarget(targetName)) {
         setPlayerDead(false);
         setPlayer((p) => ({ ...p, hp: p.maxHp, mp: p.maxMp, sp: p.maxSp }));
         sfx.playHeal();
@@ -4978,8 +5189,8 @@ export default function App() {
       }
       return;
     }
-    if (cmd.startsWith('/asummon ') || cmd.startsWith('/summon ')) {
-      const targetName = text.trim().replace(/^\/a?summon\s+/i, '').trim();
+    if (cmd === '/asummon' || cmd === '/summon' || cmd.startsWith('/asummon ') || cmd.startsWith('/summon ')) {
+      const targetName = text.trim().replace(/^\/a?summon\s*/i, '').trim();
       if (!targetName) {
         appendChat('sistema', '[GM] Uso: /asummon <nombre>', '#fca5a5');
         return;
@@ -4996,7 +5207,7 @@ export default function App() {
       appendChat('sistema', `[GM] Invocando a ${targetName} a tu posición (M${activeMapId}).`, '#c084fc');
       return;
     }
-    if (cmd.startsWith('/xcall ')) {
+    if (cmd === '/xcall' || cmd.startsWith('/xcall ')) {
       const arg = cmd.split(/\s+/)[1] || '';
       const fIdx: 0 | 1 | null =
         arg === '1' || arg === '0' || arg === 'luz' || arg === 'light'
@@ -5024,9 +5235,16 @@ export default function App() {
       );
       return;
     }
-    if (cmd.startsWith('/notice ') || cmd.startsWith('/gmnotice ')) {
-      const isGlobal = cmd.startsWith('/notice ');
-      const bodyRaw = text.trim().replace(/^\/(gm)?notice\s+/i, '').trim();
+    if (
+      cmd === '/notice' ||
+      cmd === '/gmnotice' ||
+      cmd === '/nt' ||
+      cmd.startsWith('/notice ') ||
+      cmd.startsWith('/gmnotice ') ||
+      cmd.startsWith('/nt ')
+    ) {
+      const isGlobal = cmd.startsWith('/notice') || cmd.startsWith('/nt');
+      const bodyRaw = text.trim().replace(/^\/(?:gm)?(?:notice|nt)\s*/i, '').trim();
       let durationCode = 0;
       let msgBody = bodyRaw;
       if (isGlobal) {
@@ -5037,7 +5255,7 @@ export default function App() {
         }
       }
       if (!msgBody) {
-        appendChat('sistema', '[GM] Uso: /notice <mensaje> o /gmnotice <mensaje>', '#fca5a5');
+        appendChat('sistema', '[GM] Uso: /notice <mensaje> o /nt <mensaje>', '#fca5a5');
         return;
       }
       if (networkMode === 'online') {
@@ -5057,6 +5275,13 @@ export default function App() {
       return;
     }
     if (
+      cmd === '/watch' ||
+      cmd === '/cwatch' ||
+      cmd === '/kick' ||
+      cmd === '/xbancan' ||
+      cmd === '/akick' ||
+      cmd === '/abancan' ||
+      cmd === '/quiry' ||
       cmd.startsWith('/watch ') ||
       cmd.startsWith('/cwatch ') ||
       cmd.startsWith('/kick ') ||
@@ -5088,7 +5313,7 @@ export default function App() {
       appendChat('sistema', `[GM] Comando /${opKey} ejecutado sobre ${targetName}.`, '#fde047');
       return;
     }
-    if (cmd.startsWith('/xban ') || cmd.startsWith('/aban ')) {
+    if (cmd === '/xban' || cmd === '/aban' || cmd.startsWith('/xban ') || cmd.startsWith('/aban ')) {
       const parts = text.trim().split(/\s+/);
       const kind = parts[0].slice(1).toLowerCase() as 'xban' | 'aban';
       const dur = Number(parts[1]);
@@ -5160,6 +5385,14 @@ export default function App() {
       appendChat(isUnion ? 'grupo' : 'sistema', msgBody, isUnion ? '#c4b5fd' : '#fde047', player.name);
       return;
     }
+    if (cmd.startsWith('/')) {
+      appendChat(
+        'sistema',
+        `[GM] Comando "${text.trim().split(/\s+/)[0]}" no reconocido. Escribe /gmhelp para ver los comandos disponibles.`,
+        '#fca5a5'
+      );
+      return;
+    }
     const colorMap: Record<Exclude<ChatChannel, 'todo'>, string> = {
       normal: '#f8fafc',
       grupo: '#6ee7b7',
@@ -5222,7 +5455,9 @@ export default function App() {
           return { ...p, hp: nextHp };
         });
       } else if (ev.type === 'kill') {
-        const expGain = ev.expGain ?? 420;
+        const isOnline = shaiyaClient.online;
+        const baseExp = ev.expGain ?? 420;
+        const expGain = isOnline ? baseExp : Math.max(35000, baseExp * 60, Math.round(player.maxExp * 0.85));
         const goldGain = ev.goldGain ?? Math.max(12, Math.round(expGain * 0.14));
         if (partyMemberCountRef.current > 1) {
           pvpClient.sendPartyKillShare(locMob || ev.mobName || 'Monstruo', expGain);
@@ -5291,6 +5526,7 @@ export default function App() {
 
   const hpPotQty = inventory.find((i) => i.id === 'inv_hp_pot')?.qty ?? 0;
   const mpPotQty = inventory.find((i) => i.id === 'inv_mp_pot')?.qty ?? 0;
+  const spPotQty = inventory.find((i) => i.id === 'inv_sp_pot')?.qty ?? 0;
   const equippedMountItem = inventory.find(
     (i) => i.kind === 'mount' && i.mountId && i.mountId === liveAppearance.mountId
   );
@@ -5959,11 +6195,14 @@ export default function App() {
               </div>
 
               <div className="hidden min-[620px]:flex flex-col items-center gap-1 flex-1 pt-0.5 min-w-0">
-                <GoddessBlessingBar
-                  luzPoints={blessingPoints.luz}
-                  furiaPoints={blessingPoints.furia}
-                  playerFaction={playerFaction}
-                />
+                <div className="flex items-center justify-center gap-2">
+                  <GoddessBlessingBar
+                    luzPoints={blessingPoints.luz}
+                    furiaPoints={blessingPoints.furia}
+                    playerFaction={playerFaction}
+                  />
+                  <ServerStatusButton />
+                </div>
                 {hotbarLayout.x === null && hotbarLayout.y === null && (
                   <SkillHotbar
                     skills={skills}
@@ -5973,14 +6212,11 @@ export default function App() {
                     cooldowns={cooldowns}
                     playerMp={player.mp}
                     playerSp={player.sp}
-                    hpPotQty={hpPotQty}
-                    mpPotQty={mpPotQty}
                     layout={hotbarLayout}
                     onChangeLayout={setHotbarLayout}
                     onTogglePage={() => setBarPage((p) => (p === 1 ? 2 : 1))}
                     onToggleCollapse={() => setBarCollapsed((c) => !c)}
                     onTriggerSkill={triggerSkill}
-                    onUseQuickPotion={useQuickPotion}
                     onClearSlot={handleClearHotbarSlot}
                   />
                 )}
@@ -6335,11 +6571,14 @@ export default function App() {
 
             {/* Narrow Portrait Skillbar Row (<620px only) */}
             <div className="flex min-[620px]:hidden flex-col items-center gap-1">
-              <GoddessBlessingBar
-                luzPoints={blessingPoints.luz}
-                furiaPoints={blessingPoints.furia}
-                playerFaction={playerFaction}
-              />
+              <div className="flex items-center justify-center gap-1.5">
+                <GoddessBlessingBar
+                  luzPoints={blessingPoints.luz}
+                  furiaPoints={blessingPoints.furia}
+                  playerFaction={playerFaction}
+                />
+                <ServerStatusButton />
+              </div>
               {hotbarLayout.x === null && hotbarLayout.y === null && (
                 <SkillHotbar
                   skills={skills}
@@ -6349,14 +6588,11 @@ export default function App() {
                   cooldowns={cooldowns}
                   playerMp={player.mp}
                   playerSp={player.sp}
-                  hpPotQty={hpPotQty}
-                  mpPotQty={mpPotQty}
                   layout={hotbarLayout}
                   onChangeLayout={setHotbarLayout}
                   onTogglePage={() => setBarPage((p) => (p === 1 ? 2 : 1))}
                   onToggleCollapse={() => setBarCollapsed((c) => !c)}
                   onTriggerSkill={triggerSkill}
-                  onUseQuickPotion={useQuickPotion}
                   onClearSlot={handleClearHotbarSlot}
                 />
               )}
@@ -6372,14 +6608,11 @@ export default function App() {
                 cooldowns={cooldowns}
                 playerMp={player.mp}
                 playerSp={player.sp}
-                hpPotQty={hpPotQty}
-                mpPotQty={mpPotQty}
                 layout={hotbarLayout}
                 onChangeLayout={setHotbarLayout}
                 onTogglePage={() => setBarPage((p) => (p === 1 ? 2 : 1))}
                 onToggleCollapse={() => setBarCollapsed((c) => !c)}
                 onTriggerSkill={triggerSkill}
-                onUseQuickPotion={useQuickPotion}
                 onClearSlot={handleClearHotbarSlot}
               />
             )}
@@ -6728,6 +6961,37 @@ export default function App() {
               </div>
 
               <div className="ml-auto shrink-0 self-end flex flex-col items-end gap-1 hud-landscape-order-3">
+                {/* Separate Draggable Quick Potions Bar + 4-Slot Equipment Swap Bar directly above Mount */}
+                <div className="flex flex-wrap items-center justify-end gap-1">
+                  <ElementSwapBar
+                    inventory={inventory}
+                    quickSlots={quickSwapSlots}
+                    onSwapSlot={handleSwapQuickItem}
+                    onAssignSlot={handleAssignSwapSlot}
+                  />
+                  {potionsLayout.x === null && potionsLayout.y === null && (
+                    <QuickPotionsBar
+                      hpQty={hpPotQty}
+                      mpQty={mpPotQty}
+                      spQty={spPotQty}
+                      layout={potionsLayout}
+                      onChangeLayout={setPotionsLayout}
+                      onUsePotion={useQuickPotion}
+                    />
+                  )}
+                </div>
+
+                {potionsLayout.x !== null && potionsLayout.y !== null && (
+                  <QuickPotionsBar
+                    hpQty={hpPotQty}
+                    mpQty={mpPotQty}
+                    spQty={spPotQty}
+                    layout={potionsLayout}
+                    onChangeLayout={setPotionsLayout}
+                    onUsePotion={useQuickPotion}
+                  />
+                )}
+
                 <div className="flex flex-wrap items-center justify-end gap-1">
                   <MountToggleButton
                     mounted={Boolean(liveAppearance.mounted)}
@@ -6780,6 +7044,11 @@ export default function App() {
           onSelectCustomGlb={handleSelectCustomGlb}
           onUpdateCustomGlb={handleUpdateCustomGlb}
           onDeleteCustomGlb={handleDeleteCustomGlb}
+          patchSyncBusy={patchSyncBusy}
+          patchSyncStatus={patchSyncStatus}
+          onSyncPatchMobile={() => {
+            void handleSyncPatchMobile(false);
+          }}
           quests={quests}
           guild={guild}
           touchControlsEnabled={touchControlsEnabled}

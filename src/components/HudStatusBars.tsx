@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Sparkles } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { FactionId } from '../types/shaiya';
+import { shaiyaClient } from '../net/shaiyaClient';
 
 interface GoddessBlessingBarProps {
   luzPoints: number;
@@ -120,3 +121,35 @@ export const ExpProgressBar: React.FC<ExpProgressBarProps> = ({ exp, maxExp, lev
     </div>
   );
 };
+
+export const ServerStatusButton: React.FC = () => {
+  const { lang } = useI18n();
+  const [online, setOnline] = useState(shaiyaClient.online);
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setOnline(shaiyaClient.online);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        if (!shaiyaClient.online && shaiyaClient.hasActiveSession) {
+          shaiyaClient.enterWorld('srv-1').catch(() => {});
+        }
+      }}
+      title={online ? (lang === 'en' ? 'Server Connected (Online)' : lang === 'ro' ? 'Server Conectat (Online)' : 'Servidor Conectado (Online)') : (lang === 'en' ? 'Server Disconnected (Server Off) - Click to reconnect' : lang === 'ro' ? 'Server Deconectat (Server Off) - Apasă pentru reconectare' : 'Servidor Desconectado (Server Off) - Haz clic para reconectar')}
+      className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[10px] lg:text-[11px] font-semibold transition-all shadow-md pointer-events-auto ${
+        online
+          ? 'bg-[#0f291e]/92 border-[#10b981] text-[#34d399] hover:border-[#34d399]'
+          : 'bg-[#2b1111]/92 border-[#ef4444] text-[#f87171] hover:border-[#f87171]'
+      }`}
+    >
+      <span className={`w-2 h-2 rounded-full animate-pulse ${online ? 'bg-[#10b981] shadow-[0_0_6px_#10b981]' : 'bg-[#ef4444] shadow-[0_0_6px_#ef4444]'}`} />
+      <span>{online ? 'Server On' : 'Server Off'}</span>
+    </button>
+  );
+};
+

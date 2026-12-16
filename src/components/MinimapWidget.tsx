@@ -32,7 +32,7 @@ export const MinimapWidget: React.FC<MinimapWidgetProps> = ({
   // World full size in viewBox units = (2 * hHalf) * scale.
   const worldSpanPx = 2 * hHalf * scale;
   const imgX = -((playerPos.x + hHalf) / (2 * hHalf)) * worldSpanPx;
-  const imgY = -((1 - (playerPos.z + hHalf) / (2 * hHalf)) * worldSpanPx);
+  const imgY = -(((playerPos.z + hHalf) / (2 * hHalf)) * worldSpanPx);
 
   return (
     <div className="pointer-events-auto flex flex-col items-center">
@@ -87,7 +87,7 @@ export const MinimapWidget: React.FC<MinimapWidgetProps> = ({
           {/* World Markers (mobs red, NPCs cyan, portals purple, party green, ally blue, enemy crimson) */}
           {markers.map((m) => {
             const dx = clampCoord((m.x - playerPos.x) * scale);
-            const dz = clampCoord(-(m.z - playerPos.z) * scale);
+            const dz = clampCoord((m.z - playerPos.z) * scale);
             const fill =
               m.kind === 'party'
                 ? '#4ade80'
@@ -124,7 +124,7 @@ export const MinimapWidget: React.FC<MinimapWidgetProps> = ({
 
           {/* Player Glow + Directional Arrow */}
           <circle cx="0" cy="0" r="7.5" fill="rgba(250,204,21,0.22)" />
-          <g transform={`rotate(${(playerPos.yaw * 180) / Math.PI})`}>
+          <g transform={`rotate(${180 - (playerPos.yaw * 180) / Math.PI})`}>
             <polygon points="0,-6 4.2,4.5 0,2.2 -4.2,4.5" fill="#ffe17d" stroke="#241808" strokeWidth="0.9" />
           </g>
         </svg>

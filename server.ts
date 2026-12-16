@@ -101,6 +101,236 @@ async function startServer() {
     });
   });
 
+  const patchMobileDir = 'C:\\xampp\\htdocs\\shaiya\\patch_mobile';
+  const fallbackPatchDir = path.resolve(__dirname, 'public', 'patch_mobile');
+  const ALLOWED_PATCH_EXT = /\.(glb|gltf|bin|ogg|mp3|wav|png|jpg|jpeg|webp|json|txt|dat|sdata)$/i;
+
+  const isSafePatchName = (name: string): boolean =>
+    Boolean(name) &&
+    !name.includes('..') &&
+    !name.includes('/') &&
+    !name.includes('\\') &&
+    /^[a-zA-Z0-9._-]+$/.test(name);
+
+  const fetchWithTimeout = async (url: string, timeoutMs = 4500): Promise<Response> => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      return await fetch(url, { signal: ctrl.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  interface PatchManifestEntry {
+    name: string;
+    size: number;
+    mtime: number;
+    source: 'remote' | 'local';
+  }
+
+  const fetchRemotePatchManifest = async (host: string): Promise<PatchManifestEntry[] | null> => {
+    const baseUrl = `http://${host}/shaiya/patch_mobile`;
+    try {
+      const mRes = await fetchWithTimeout(`${baseUrl}/manifest.json`, 2800);
+      if (mRes.ok) {
+        const data = (await mRes.json()) as { files?: Array<{ name?: string; size?: number; mtime?: number }> };
+        if (Array.isArray(data?.files)) {
+          return data.files
+            .filter((f) => typeof f.name === 'string' && isSafePatchName(f.name) && ALLOWED_PATCH_EXT.test(f.name))
+            .map((f) => ({
+              name: String(f.name),
+              size: Number(f.size) || 0,
+              mtime: Number(f.mtime) || Date.now(),
+              source: 'remote' as const,
+            }));
+        }
+      }
+    } catch {
+      // fall through to Apache directory listing
+    }
+
+    try {
+      const idxRes = await fetchWithTimeout(`${baseUrl}/`, 3200);
+      if (!idxRes.ok) return null;
+      const html = await idxRes.text();
+      const names = new Set<string>();
+      const hrefRe = /href=["']([^"'?#]+)["']/gi;
+      let match: RegExpExecArray | null;
+      while ((match = hrefRe.exec(html)) !== null) {
+        let rawName = match[1];
+        if (!rawName || rawName.startsWith('/') && rawName.indexOf('/', 1) !== -1) {
+          rawName = rawName.split('/').pop() || '';
+        }
+        try {
+          rawName = decodeURIComponent(rawName);
+        } catch {
+          // keep raw
+        }
+        if (isSafePatchName(rawName) && ALLOWED_PATCH_EXT.test(rawName)) {
+          names.add(rawName);
+        }
+      }
+      const out: PatchManifestEntry[] = [];
+      const cappedNames = Array.from(names).slice(0, 64);
+      await Promise.all(
+        cappedNames.map(async (name) => {
+          let size = 0;
+          let mtime = 0;
+          try {
+            const hRes = await fetchWithTimeout(`${baseUrl}/${encodeURIComponent(name)}`, 2200);
+            if (hRes.ok) {
+              const lenHdr = hRes.headers.get('content-length');
+              const lmHdr = hRes.headers.get('last-modified');
+              size = lenHdr ? Number(lenHdr) || 0 : 0;
+              mtime = lmHdr ? Date.parse(lmHdr) || 0 : 0;
+            }
+          } catch {
+            // keep metadata defaults
+          }
+          out.push({ name, size, mtime, source: 'remote' });
+        })
+      );
+      return out.sort((a, b) => a.name.localeCompare(b.name));
+    } catch {
+      return null;
+    }
+  };
+
+  app.get('/api/patch-mobile/manifest', async (req, res) => {
+    try {
+      const host = sanitizeHost(req.query.host);
+      const fs = await import('node:fs/promises');
+      const byName = new Map<string, PatchManifestEntry>();
+
+      for (const dir of [fallbackPatchDir, patchMobileDir]) {
+        try {
+          const entries = await fs.readdir(dir, { withFileTypes: true });
+          for (const entry of entries) {
+            if (entry.isFile() && isSafePatchName(entry.name) && ALLOWED_PATCH_EXT.test(entry.name)) {
+              const stats = await fs.stat(path.join(dir, entry.name));
+              byName.set(entry.name, {
+                name: entry.name,
+                size: stats.size,
+                mtime: Math.round(stats.mtimeMs),
+                source: 'local',
+              });
+            }
+          }
+        } catch {
+          // directory does not exist on this host
+        }
+      }
+
+      const remoteFiles = await fetchRemotePatchManifest(host);
+      const remoteReachable = remoteFiles !== null;
+      if (remoteFiles) {
+        for (const rf of remoteFiles) {
+          byName.set(rf.name, rf);
+        }
+      }
+
+      res.json({
+        ok: true,
+        host,
+        remoteReachable,
+        remoteUrl: `http://${host}/shaiya/patch_mobile/`,
+        directory: remoteReachable ? `http://${host}/shaiya/patch_mobile/` : fallbackPatchDir,
+        files: Array.from(byName.values()),
+      });
+    } catch (err: unknown) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Manifest error' });
+    }
+  });
+
+  app.get('/api/patch-mobile/file/:fileName', async (req, res) => {
+    try {
+      const fileName = path.basename(req.params.fileName || '');
+      if (!isSafePatchName(fileName)) {
+        res.status(400).json({ ok: false, error: 'Invalid file name' });
+        return;
+      }
+      const host = sanitizeHost(req.query.host);
+      try {
+        const rRes = await fetchWithTimeout(
+          `http://${host}/shaiya/patch_mobile/${encodeURIComponent(fileName)}`,
+          12000
+        );
+        if (rRes.ok) {
+          const buf = Buffer.from(await rRes.arrayBuffer());
+          const ctype = fileName.toLowerCase().endsWith('.glb')
+            ? 'model/gltf-binary'
+            : rRes.headers.get('content-type') || 'application/octet-stream';
+          res.setHeader('Content-Type', ctype);
+          res.setHeader('Cache-Control', 'no-cache');
+          res.send(buf);
+          return;
+        }
+      } catch {
+        // fallback to local directories below
+      }
+
+      const fs = await import('node:fs/promises');
+      for (const dir of [patchMobileDir, fallbackPatchDir]) {
+        try {
+          const filePath = path.join(dir, fileName);
+          await fs.access(filePath);
+          res.sendFile(filePath);
+          return;
+        } catch {
+          // try next dir
+        }
+      }
+      res.status(404).json({ ok: false, error: 'File not found' });
+    } catch {
+      res.status(404).json({ ok: false, error: 'File not found' });
+    }
+  });
+
+  const sharedGlbs = new Map<string, { meta: Record<string, unknown>; buffer: Buffer }>();
+
+  app.get('/api/glb-share', (_req, res) => {
+    const list = Array.from(sharedGlbs.values()).map((item) => item.meta);
+    res.json({ ok: true, glbs: list });
+  });
+
+  app.get('/api/glb-share/:id', (req, res) => {
+    const entry = sharedGlbs.get(req.params.id);
+    if (!entry) {
+      res.status(404).json({ ok: false, error: 'Shared GLB not found' });
+      return;
+    }
+    res.setHeader('Content-Type', 'model/gltf-binary');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.send(entry.buffer);
+  });
+
+  app.post('/api/glb-share', express.raw({ type: '*/*', limit: '25mb' }), (req, res) => {
+    try {
+      const metaHeader = req.headers['x-glb-meta'];
+      const meta = (
+        metaHeader
+          ? JSON.parse(decodeURIComponent(String(metaHeader)))
+          : { id: `glb_${Date.now()}`, name: 'Custom GLB' }
+      ) as Record<string, unknown>;
+      const id = typeof meta.id === 'string' && meta.id ? meta.id : `glb_${Date.now()}`;
+      meta.id = id;
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || '');
+      if (buffer.byteLength < 12) {
+        res.status(400).json({ ok: false, error: 'Invalid GLB payload' });
+        return;
+      }
+      if (!sharedGlbs.has(id) && sharedGlbs.size >= 40) {
+        const oldestKey = sharedGlbs.keys().next().value;
+        if (oldestKey) sharedGlbs.delete(oldestKey);
+      }
+      sharedGlbs.set(id, { meta, buffer });
+      res.json({ ok: true, meta });
+    } catch (err: unknown) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Upload error' });
+    }
+  });
+
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
@@ -145,6 +375,7 @@ async function startServer() {
     costumeId?: string | null;
     wingsId?: string | null;
     mountId?: string | null;
+    costumeGlbMeta?: unknown;
     mounted?: boolean;
     dead: boolean;
     ws: WebSocket;
@@ -551,6 +782,7 @@ async function startServer() {
           costumeId: typeof rawP.costumeId === 'string' ? rawP.costumeId : null,
           wingsId: typeof rawP.wingsId === 'string' ? rawP.wingsId : null,
           mountId: typeof rawP.mountId === 'string' ? rawP.mountId : null,
+          costumeGlbMeta: rawP.costumeGlbMeta && typeof rawP.costumeGlbMeta === 'object' ? rawP.costumeGlbMeta : null,
           mounted: Boolean(rawP.mounted),
           dead: prevById ? prevById.dead : Boolean(rawP.dead),
           ws,
@@ -1344,6 +1576,40 @@ async function startServer() {
           },
           actor.id
         );
+        return;
+      }
+
+      if (kind === 'appearance_update') {
+        if (msg.prefix && typeof msg.prefix === 'string') actor.prefix = msg.prefix.slice(0, 16);
+        if (msg.armorTier && typeof msg.armorTier === 'string') actor.armorTier = msg.armorTier;
+        if (typeof msg.helmetEnabled === 'boolean') actor.helmetEnabled = msg.helmetEnabled;
+        if (msg.costumeId === null || typeof msg.costumeId === 'string') {
+          actor.costumeId = msg.costumeId;
+        }
+        if (msg.wingsId === null || typeof msg.wingsId === 'string') {
+          actor.wingsId = msg.wingsId;
+        }
+        if (msg.mountId === null || typeof msg.mountId === 'string') {
+          actor.mountId = msg.mountId;
+        }
+        if (typeof msg.weaponUrl === 'string') actor.weaponUrl = msg.weaponUrl;
+        if (typeof msg.weaponClass === 'string') actor.weaponClass = msg.weaponClass;
+        if (msg.shieldUrl === null || msg.shieldUrl === undefined || typeof msg.shieldUrl === 'string') {
+          if ('shieldUrl' in msg) actor.shieldUrl = typeof msg.shieldUrl === 'string' ? msg.shieldUrl : undefined;
+        }
+        if ('costumeGlbMeta' in msg) {
+          actor.costumeGlbMeta =
+            msg.costumeGlbMeta && typeof msg.costumeGlbMeta === 'object' ? msg.costumeGlbMeta : null;
+        }
+        broadcastMap(
+          actor.mapId,
+          {
+            type: 'player_updated',
+            player: toPublicPlayer(actor),
+          },
+          actor.id
+        );
+        scheduleRosterBroadcast(true);
         return;
       }
 

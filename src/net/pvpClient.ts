@@ -1,3 +1,11 @@
+import {
+  ArmorTier,
+  CharacterPrefix,
+  CostumeId,
+  CustomGlbCostumeMeta,
+  MountId,
+  WingsId,
+} from '../types/shaiya';
 import { PlayerNetState, PvpServerMessage } from '../types/pvp';
 import { resolvePvpWsUrl } from './shaiyaConfig';
 
@@ -266,6 +274,28 @@ class PvpMultiplayerClient {
 
   public sendGmKick(targetName: string): void {
     this.sendRaw({ type: 'gm_kick', targetName });
+  }
+
+  public sendAppearanceUpdate(appearance: {
+    prefix?: CharacterPrefix;
+    armorTier?: ArmorTier;
+    helmetEnabled?: boolean;
+    costumeId?: CostumeId | null;
+    wingsId?: WingsId | null;
+    mountId?: MountId | null;
+    weaponUrl?: string;
+    weaponClass?: string;
+    shieldUrl?: string | null;
+    costumeGlbMeta?: CustomGlbCostumeMeta | null;
+  }): void {
+    if (this.lastJoinPayload) {
+      this.lastJoinPayload = {
+        ...this.lastJoinPayload,
+        ...appearance,
+        shieldUrl: appearance.shieldUrl === null ? undefined : (appearance.shieldUrl ?? this.lastJoinPayload.shieldUrl),
+      };
+    }
+    this.sendRaw({ type: 'appearance_update', ...appearance });
   }
 }
 
