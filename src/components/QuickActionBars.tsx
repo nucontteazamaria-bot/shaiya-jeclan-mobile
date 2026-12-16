@@ -1,9 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { GripHorizontal, GripVertical, Lock, RotateCcw, Unlock, Swords, Sparkles } from 'lucide-react';
-import { InventoryItem } from '../types/shaiya';
+import { GripVertical, Lock, RotateCcw, Unlock, Sparkles, Upload, RefreshCw } from 'lucide-react';
+import { CustomGlbCostumeMeta, InventoryItem } from '../types/shaiya';
 import { ItemSpriteIcon, ShaiyaSpriteIcon } from './SkillIconSvg';
 import { useI18n } from '../i18n/I18nContext';
 import { translateItemName } from '../i18n/gameEntities';
+
+export const GLB_SWAP_PREFIX = 'glb:';
+
+export function makeGlbSwapRef(glbId: string): string {
+  return glbId.startsWith(GLB_SWAP_PREFIX) ? glbId : `${GLB_SWAP_PREFIX}${glbId}`;
+}
+
+export function resolveGlbFromSwapRef(
+  slotRef: string | null | undefined,
+  customGlbCostumes: CustomGlbCostumeMeta[]
+): CustomGlbCostumeMeta | null {
+  if (!slotRef) return null;
+  const rawId = slotRef.startsWith(GLB_SWAP_PREFIX) ? slotRef.slice(GLB_SWAP_PREFIX.length) : slotRef;
+  return customGlbCostumes.find((g) => g.id === rawId) ?? null;
+}
 
 export interface QuickPotionsLayoutState {
   x: number | null;
@@ -178,29 +193,76 @@ export const QuickPotionsBar: React.FC<{
 
 export const ElementSwapBar: React.FC<{
   inventory: InventoryItem[];
-  quickSlots: (string | null)[]; // length 4 item IDs
+  customGlbCostumes?: CustomGlbCostumeMeta[];
+  activeCustomGlbId?: string | null;
+  quickSlots: (string | null)[]; // length 4 item IDs or "glb:<id>"
   onSwapSlot: (slotIdx: number) => void;
   onAssignSlot: (slotIdx: number, itemId: string | null) => void;
-}> = ({ inventory, quickSlots, onSwapSlot, onAssignSlot }) => {
+  onUploadGlbForSlot?: (slotIdx: number, file: File) => Promise<void> | void;
+  onSyncPatchMobile?: () => Promise<void> | void;
+  patchSyncBusy?: boolean;
+}> = ({
+  inventory,
+  customGlbCostumes = [],
+  activeCustomGlbId = null,
+  quickSlots,
+  onSwapSlot,
+  onAssignSlot,
+  onUploadGlbForSlot,
+  onSyncPatchMobile,
+  patchSyncBusy = false,
+}) => {
   const { lang } = useI18n();
   const [pickerSlotIdx, setPickerSlotIdx] = useState<number | null>(null);
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadTargetSlotRef = useRef<number>(0);
 
   const candidateItems = inventory.filter(
     (i) => i.kind === 'weapon' || i.kind === 'armor' || i.kind === 'costume' || i.kind === 'shield'
   );
 
+  useEffect(() => {
+    if (pickerSlotIdx === null) return;
+    const onDocPointerDown = (e: PointerEvent) => {
+      if (barRef.current && !barRef.current.contains(e.target as Node)) {
+        setPickerSlotIdx(null);
+      }
+    };
+    window.addEventListener('pointerdown', onDocPointerDown);
+    return () => window.removeEventListener('pointerdown', onDocPointerDown);
+  }, [pickerSlotIdx]);
+
   return (
     <div
+      ref={barRef}
       onPointerDown={(e) => e.stopPropagation()}
-      className="pointer-events-auto flex items-center gap-1 bg-[#14110d]/92 border border-[#7c6335] rounded p-1 shadow-xl select-none"
+      className="pointer-events-auto relative flex items-center gap-1 bg-[#14110d]/92 border border-[#7c6335] rounded p-1 shadow-xl select-none"
     >
-      <span className="text-[9px] font-bold text-[#d8b760] px-1" title="Barra rápida de armas, pecho y trajes">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".glb,.gltf"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (!file || !onUploadGlbForSlot) return;
+          void onUploadGlbForSlot(uploadTargetSlotRef.current, file);
+          setPickerSlotIdx(null);
+        }}
+      />
+
+      <span className="text-[9px] font-bold text-[#d8b760] px-1" title="Barra rápida de armas, pecho y trajes (.GLB incluidos)">
         ⚡ Cambio
       </span>
       <div className="flex items-center gap-1">
         {[0, 1, 2, 3].map((slotIdx) => {
-          const itemId = quickSlots[slotIdx];
-          const item = itemId ? inventory.find((i) => i.id === itemId) : null;
+          const slotRef = quickSlots[slotIdx];
+          const glbItem = resolveGlbFromSwapRef(slotRef, customGlbCostumes);
+          const item = glbItem || !slotRef ? null : inventory.find((i) => i.id === slotRef) ?? null;
+          const hasEntry = Boolean(glbItem || item);
+          const isEquipped = glbItem ? activeCustomGlbId === glbItem.id : Boolean(item?.equipped);
           const isPickerOpen = pickerSlotIdx === slotIdx;
 
           return (
@@ -208,7 +270,7 @@ export const ElementSwapBar: React.FC<{
               <button
                 type="button"
                 onClick={() => {
-                  if (item) {
+                  if (hasEntry) {
                     onSwapSlot(slotIdx);
                   } else {
                     setPickerSlotIdx(isPickerOpen ? null : slotIdx);
@@ -219,25 +281,44 @@ export const ElementSwapBar: React.FC<{
                   setPickerSlotIdx(isPickerOpen ? null : slotIdx);
                 }}
                 title={
-                  item
-                    ? `${translateItemName(item.name, lang)} (${item.kind}) · Tocar para equipar e intercambiar`
-                    : `Hueco de Cambio #${slotIdx + 1} (Tocar para asignar arma/pecho/traje)`
+                  glbItem
+                    ? `${glbItem.name} (Traje .GLB) · Tocar para equipar e intercambiar`
+                    : item
+                      ? `${translateItemName(item.name, lang)} (${item.kind}) · Tocar para equipar e intercambiar`
+                      : `Hueco de Cambio #${slotIdx + 1} (Tocar para asignar arma, pecho o traje .GLB)`
                 }
                 className={`relative w-[24px] h-[24px] lg:w-[28px] lg:h-[28px] rounded-sm border flex items-center justify-center overflow-hidden active:scale-95 ${
-                  item?.equipped
+                  isEquipped
                     ? 'bg-[#2f2412] border-[#f4c553] shadow-[0_0_8px_rgba(244,197,83,0.35)]'
-                    : item
-                      ? 'bg-[#1b1510] border-[#8e6f38] text-[#f3ead3]'
-                      : 'bg-[#0f0d0b] border-[#433621] text-[#6d5f44]'
+                    : glbItem
+                      ? 'bg-[#23142e] border-[#a855f7]/70 text-[#f3e8ff]'
+                      : item
+                        ? 'bg-[#1b1510] border-[#8e6f38] text-[#f3ead3]'
+                        : 'bg-[#0f0d0b] border-[#433621] text-[#6d5f44]'
                 }`}
               >
-                {item ? (
+                {glbItem ? (
+                  <>
+                    <div className="flex flex-col items-center justify-center leading-none">
+                      <Sparkles className="w-3 h-3 text-[#e879f9]" />
+                      <span className="text-[5.5px] font-bold tracking-tight text-[#f5d0fe]">GLB</span>
+                    </div>
+                    <span className="absolute top-0 left-0.5 text-[6px] font-shaiya-num text-[#ffd86b] font-bold leading-none">
+                      {slotIdx + 1}
+                    </span>
+                    {isEquipped && (
+                      <span className="absolute bottom-0 left-0 text-[5.5px] font-bold bg-black/80 text-[#4ade80] px-[1px] leading-none">
+                        EQ
+                      </span>
+                    )}
+                  </>
+                ) : item ? (
                   <>
                     <ItemSpriteIcon sheet={item.spriteSheet} cell={item.spriteCell} accent={item.accent} />
                     <span className="absolute top-0 left-0.5 text-[6px] font-shaiya-num text-[#ffd86b] font-bold leading-none">
                       {slotIdx + 1}
                     </span>
-                    {item.equipped && (
+                    {isEquipped && (
                       <span className="absolute bottom-0 left-0 text-[5.5px] font-bold bg-black/80 text-[#4ade80] px-[1px] leading-none">
                         EQ
                       </span>
@@ -248,25 +329,25 @@ export const ElementSwapBar: React.FC<{
                 )}
               </button>
 
-              {item && (
+              {hasEntry && (
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
                     setPickerSlotIdx(isPickerOpen ? null : slotIdx);
                   }}
-                  title="Cambiar ítem asignado"
+                  title="Cambiar ítem o traje .GLB asignado"
                   className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-[#241b10] border border-[#9d7c40] text-[7px] leading-none text-[#fde68a] flex items-center justify-center hover:bg-[#3a2c19]"
                 >
                   ✎
                 </button>
               )}
 
-              {/* Inline Item Selector Picker Modal */}
+              {/* Inline Item & .GLB Selector Picker */}
               {isPickerOpen && (
-                <div className="fixed sm:absolute bottom-full mb-1 right-0 z-50 w-56 max-h-52 overflow-y-auto shaiya-panel p-1.5 rounded border border-[#8e6f38] bg-[#14110d]/98 shadow-2xl space-y-1">
+                <div className="absolute bottom-full mb-1 right-0 z-[70] w-60 max-w-[calc(100vw-24px)] max-h-60 overflow-y-auto shaiya-panel p-1.5 rounded border border-[#8e6f38] bg-[#14110d]/98 shadow-2xl space-y-1">
                   <div className="flex items-center justify-between text-[10px] text-[#f6d57a] border-b border-[#433621] pb-1">
-                    <span>Seleccionar ítem #{slotIdx + 1}</span>
+                    <span>Seleccionar #{slotIdx + 1}</span>
                     <button
                       type="button"
                       onClick={() => setPickerSlotIdx(null)}
@@ -275,7 +356,8 @@ export const ElementSwapBar: React.FC<{
                       ×
                     </button>
                   </div>
-                  {item && (
+
+                  {hasEntry && (
                     <button
                       type="button"
                       onClick={() => {
@@ -287,26 +369,95 @@ export const ElementSwapBar: React.FC<{
                       🗑 Limpiar hueco
                     </button>
                   )}
-                  {candidateItems.length === 0 ? (
-                    <p className="text-[9.5px] text-[#b8ae96] py-1 text-center">No hay armas, armaduras o trajes</p>
-                  ) : (
-                    candidateItems.map((ci) => (
-                      <button
-                        key={`cand-${ci.id}`}
-                        type="button"
-                        onClick={() => {
-                          onAssignSlot(slotIdx, ci.id);
-                          setPickerSlotIdx(null);
-                        }}
-                        className="w-full flex items-center gap-1.5 text-left text-[9.5px] px-1.5 py-1 rounded bg-black/60 hover:bg-[#322718] border border-[#4c3e25] text-[#f3ead3] truncate"
-                      >
-                        <div className="w-4 h-4 shrink-0 flex items-center justify-center">
-                          <ItemSpriteIcon sheet={ci.spriteSheet} cell={ci.spriteCell} accent={ci.accent} />
-                        </div>
-                        <span className="truncate flex-1">{translateItemName(ci.name, lang)}</span>
-                        {ci.equipped && <span className="text-[8px] text-[#4ade80] font-bold">EQ</span>}
-                      </button>
-                    ))
+
+                  {(onUploadGlbForSlot || onSyncPatchMobile) && (
+                    <div className="flex items-center gap-1">
+                      {onUploadGlbForSlot && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            uploadTargetSlotRef.current = slotIdx;
+                            fileInputRef.current?.click();
+                          }}
+                          className="flex-1 flex items-center justify-center gap-1 text-[9px] px-1.5 py-1 rounded bg-[#32174d] border border-[#a855f7]/60 text-[#f3e8ff] hover:bg-[#442068]"
+                        >
+                          <Upload className="w-2.5 h-2.5" />
+                          <span>Cargar .GLB</span>
+                        </button>
+                      )}
+                      {onSyncPatchMobile && (
+                        <button
+                          type="button"
+                          disabled={patchSyncBusy}
+                          onClick={() => void onSyncPatchMobile()}
+                          title="Actualizar trajes .GLB desde patch_mobile"
+                          className="flex items-center justify-center gap-1 text-[9px] px-1.5 py-1 rounded bg-[#142e28] border border-[#10b981]/60 text-[#a7f3d0] hover:bg-[#193b33] disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-2.5 h-2.5 ${patchSyncBusy ? 'animate-spin' : ''}`} />
+                          <span>Patch</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {customGlbCostumes.length > 0 && (
+                    <div className="space-y-1 pt-0.5">
+                      <div className="text-[8.5px] uppercase tracking-wider text-[#d8b4fe] font-bold px-0.5">
+                        Trajes .GLB ({customGlbCostumes.length})
+                      </div>
+                      {customGlbCostumes.map((glb) => {
+                        const eq = activeCustomGlbId === glb.id;
+                        return (
+                          <button
+                            key={`cand-glb-${glb.id}`}
+                            type="button"
+                            onClick={() => {
+                              onAssignSlot(slotIdx, makeGlbSwapRef(glb.id));
+                              setPickerSlotIdx(null);
+                            }}
+                            className="w-full flex items-center gap-1.5 text-left text-[9.5px] px-1.5 py-1 rounded bg-[#1f122b] hover:bg-[#311b44] border border-[#7e22ce]/50 text-[#f5d0fe] truncate"
+                          >
+                            <div className="w-4 h-4 shrink-0 flex items-center justify-center">
+                              <Sparkles className="w-3 h-3 text-[#e879f9]" />
+                            </div>
+                            <span className="truncate flex-1">{glb.name}</span>
+                            <span className="text-[7.5px] text-[#c084fc] font-bold">GLB</span>
+                            {eq && <span className="text-[8px] text-[#4ade80] font-bold">EQ</span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {candidateItems.length > 0 && (
+                    <div className="space-y-1 pt-0.5">
+                      <div className="text-[8.5px] uppercase tracking-wider text-[#d8b760] font-bold px-0.5">
+                        Equipo / Trajes ({candidateItems.length})
+                      </div>
+                      {candidateItems.map((ci) => (
+                        <button
+                          key={`cand-${ci.id}`}
+                          type="button"
+                          onClick={() => {
+                            onAssignSlot(slotIdx, ci.id);
+                            setPickerSlotIdx(null);
+                          }}
+                          className="w-full flex items-center gap-1.5 text-left text-[9.5px] px-1.5 py-1 rounded bg-black/60 hover:bg-[#322718] border border-[#4c3e25] text-[#f3ead3] truncate"
+                        >
+                          <div className="w-4 h-4 shrink-0 flex items-center justify-center">
+                            <ItemSpriteIcon sheet={ci.spriteSheet} cell={ci.spriteCell} accent={ci.accent} />
+                          </div>
+                          <span className="truncate flex-1">{translateItemName(ci.name, lang)}</span>
+                          {ci.equipped && <span className="text-[8px] text-[#4ade80] font-bold">EQ</span>}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {customGlbCostumes.length === 0 && candidateItems.length === 0 && (
+                    <p className="text-[9.5px] text-[#b8ae96] py-1 text-center">
+                      No hay armas, armaduras o trajes .GLB cargados
+                    </p>
                   )}
                 </div>
               )}
@@ -317,3 +468,4 @@ export const ElementSwapBar: React.FC<{
     </div>
   );
 };
+

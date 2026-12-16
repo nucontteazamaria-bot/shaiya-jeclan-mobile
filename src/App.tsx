@@ -21,6 +21,8 @@ import {
   POTIONS_LAYOUT_KEY,
   loadQuickPotionsLayout,
   QuickPotionsLayoutState,
+  makeGlbSwapRef,
+  resolveGlbFromSwapRef,
 } from './components/QuickActionBars';
 import { StartupScreens } from './components/StartupScreens';
 import {
@@ -3867,37 +3869,6 @@ export default function App() {
     });
   }, []);
 
-  const handleSwapQuickItem = useCallback(
-    (slotIdx: number) => {
-      const targetId = quickSwapSlots[slotIdx];
-      if (!targetId) return;
-      const targetItem = inventory.find((i) => i.id === targetId);
-      if (!targetItem) return;
-
-      const prevEquipped = inventory.find(
-        (i) => i.kind === targetItem.kind && i.equipped && i.id !== targetItem.id
-      );
-
-      sfx.playPotion();
-      const didEquip = equipGearItem(targetItem);
-      if (!didEquip) return;
-
-      if (prevEquipped) {
-        setQuickSwapSlots((prev) => {
-          const next = [...prev];
-          while (next.length < 4) next.push(null);
-          const otherIdx = next.indexOf(prevEquipped.id);
-          if (otherIdx >= 0 && otherIdx !== slotIdx) {
-            next[otherIdx] = targetItem.id;
-          }
-          next[slotIdx] = prevEquipped.id;
-          return next;
-        });
-      }
-    },
-    [equipGearItem, inventory, quickSwapSlots]
-  );
-
   useEffect(() => {
     let alive = true;
     void listCustomGlbCostumes().then((list) => {
@@ -3963,8 +3934,105 @@ export default function App() {
       );
       sfx.playPotion();
       appendChat('sistema', formatUiText(langRef.current, 'msg.glbUploaded', { name: saved.name }), '#4ade80');
+      return saved;
     },
     [appendChat]
+  );
+
+  const handleUploadGlbForSwapSlot = useCallback(
+    async (slotIdx: number, file: File) => {
+      try {
+        const saved = await handleUploadCustomGlb(file);
+        handleAssignSwapSlot(slotIdx, makeGlbSwapRef(saved.id));
+      } catch (err) {
+        sfx.playError();
+        const msg = err instanceof Error ? err.message : 'No se pudo cargar el archivo .GLB';
+        appendChat('sistema', msg, '#f87171');
+      }
+    },
+    [appendChat, handleAssignSwapSlot, handleUploadCustomGlb]
+  );
+
+  const handleSwapQuickItem = useCallback(
+    (slotIdx: number) => {
+      const targetRef = quickSwapSlots[slotIdx];
+      if (!targetRef) return;
+
+      const targetGlb = resolveGlbFromSwapRef(targetRef, customGlbCostumes);
+      if (targetGlb) {
+        const canonicalTargetRef = makeGlbSwapRef(targetGlb.id);
+        let prevRef: string | null = null;
+        if (liveAppearance.customGlbCostume && liveAppearance.customGlbCostume.id !== targetGlb.id) {
+          prevRef = makeGlbSwapRef(liveAppearance.customGlbCostume.id);
+        } else {
+          const prevClassic = inventory.find((i) => i.kind === 'costume' && i.equipped);
+          if (prevClassic) prevRef = prevClassic.id;
+        }
+
+        handleSelectCustomGlb(targetGlb.id);
+
+        if (prevRef) {
+          setQuickSwapSlots((prev) => {
+            const next = [...prev];
+            while (next.length < 4) next.push(null);
+            const rawPrevId = prevRef!.startsWith('glb:') ? prevRef!.slice(4) : prevRef!;
+            const otherIdx = next.findIndex((s) => s === prevRef || s === rawPrevId);
+            if (otherIdx >= 0 && otherIdx !== slotIdx) {
+              next[otherIdx] = canonicalTargetRef;
+            }
+            next[slotIdx] = prevRef;
+            return next;
+          });
+        }
+        return;
+      }
+
+      const targetItem = inventory.find((i) => i.id === targetRef);
+      if (!targetItem) return;
+
+      let prevRef: string | null = null;
+      if (targetItem.kind === 'costume') {
+        const prevClassic = inventory.find(
+          (i) => i.kind === 'costume' && i.equipped && i.id !== targetItem.id
+        );
+        if (prevClassic) {
+          prevRef = prevClassic.id;
+        } else if (liveAppearance.customGlbCostume) {
+          prevRef = makeGlbSwapRef(liveAppearance.customGlbCostume.id);
+        }
+      } else {
+        const prevEquipped = inventory.find(
+          (i) => i.kind === targetItem.kind && i.equipped && i.id !== targetItem.id
+        );
+        if (prevEquipped) prevRef = prevEquipped.id;
+      }
+
+      sfx.playPotion();
+      const didEquip = equipGearItem(targetItem);
+      if (!didEquip) return;
+
+      if (prevRef) {
+        setQuickSwapSlots((prev) => {
+          const next = [...prev];
+          while (next.length < 4) next.push(null);
+          const rawPrevId = prevRef!.startsWith('glb:') ? prevRef!.slice(4) : prevRef!;
+          const otherIdx = next.findIndex((s) => s === prevRef || s === rawPrevId);
+          if (otherIdx >= 0 && otherIdx !== slotIdx) {
+            next[otherIdx] = targetItem.id;
+          }
+          next[slotIdx] = prevRef;
+          return next;
+        });
+      }
+    },
+    [
+      customGlbCostumes,
+      equipGearItem,
+      handleSelectCustomGlb,
+      inventory,
+      liveAppearance.customGlbCostume,
+      quickSwapSlots,
+    ]
   );
 
   const handleUpdateCustomGlb = useCallback(
@@ -6965,9 +7033,14 @@ export default function App() {
                 <div className="flex flex-wrap items-center justify-end gap-1">
                   <ElementSwapBar
                     inventory={inventory}
+                    customGlbCostumes={customGlbCostumes}
+                    activeCustomGlbId={liveAppearance.customGlbCostume?.id ?? null}
                     quickSlots={quickSwapSlots}
                     onSwapSlot={handleSwapQuickItem}
                     onAssignSlot={handleAssignSwapSlot}
+                    onUploadGlbForSlot={handleUploadGlbForSwapSlot}
+                    onSyncPatchMobile={() => handleSyncPatchMobile(false)}
+                    patchSyncBusy={patchSyncBusy}
                   />
                   {potionsLayout.x === null && potionsLayout.y === null && (
                     <QuickPotionsBar
@@ -7040,7 +7113,9 @@ export default function App() {
           warehouseItems={warehouseItems}
           inventory={inventory}
           customGlbCostumes={customGlbCostumes}
-          onUploadCustomGlb={handleUploadCustomGlb}
+          onUploadCustomGlb={async (file) => {
+            await handleUploadCustomGlb(file);
+          }}
           onSelectCustomGlb={handleSelectCustomGlb}
           onUpdateCustomGlb={handleUpdateCustomGlb}
           onDeleteCustomGlb={handleDeleteCustomGlb}
