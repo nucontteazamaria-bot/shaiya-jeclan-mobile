@@ -520,6 +520,7 @@ export class ShaiyaNetworkClient {
   private isOnline = false;
   private factionState: FactionId | null = null;
   private charListBuffer: SavedCharacter[] = [];
+  private occupiedCharSlots = new Set<number>();
   private heartbeatTimer: number | null = null;
   private moveSuppressedUntil = 0;
   private remotePlayers = new Map<number, PlayerNetState>();
@@ -959,6 +960,7 @@ export class ShaiyaNetworkClient {
           this.clearServerNpcs();
           this.worldPhase = 'char_select';
           this.charListBuffer = [];
+          this.occupiedCharSlots.clear();
           if (this.session) {
             this.session.characters = [];
           }
@@ -988,6 +990,17 @@ export class ShaiyaNetworkClient {
     }
 
     if (opcode === OP_CHAR_LIST) {
+      if (payload.length >= 5) {
+        const rawSlot = payload[0];
+        const rawCharId = (payload[1] | (payload[2] << 8) | (payload[3] << 16) | (payload[4] << 24)) >>> 0;
+        if (rawSlot >= 0 && rawSlot <= 4) {
+          if (rawCharId > 0) {
+            this.occupiedCharSlots.add(rawSlot);
+          } else {
+            this.occupiedCharSlots.delete(rawSlot);
+          }
+        }
+      }
       const parsed = this.parseCharacterListPayload(payload);
       if (parsed.length > 0) {
         for (const ch of parsed) {
@@ -997,6 +1010,9 @@ export class ShaiyaNetworkClient {
       } else if (payload.length >= 5) {
         const slot = payload[0];
         const charId = (payload[1] | (payload[2] << 8) | (payload[3] << 16) | (payload[4] << 24)) >>> 0;
+        if (charId > 0 && payload.length >= 99 && payload[91] !== 0) {
+          logNet('GAME', `Slot ${slot} ocupado pendiente de borrado (id=${charId}, del=${payload[91]})`);
+        }
         const before = this.charListBuffer.length;
         this.charListBuffer = this.charListBuffer.filter(
           (c) => c.slot !== slot && !(charId > 0 && c.serverCharId === charId)
@@ -2601,6 +2617,15 @@ export class ShaiyaNetworkClient {
     password: string,
     endpointOverride?: ShaiyaEndpointConfig
   ): Promise<ShaiyaLoginSession> {
+    return this.connectAndLoginInternal(username, password, endpointOverride, true);
+  }
+
+  private async connectAndLoginInternal(
+    username: string,
+    password: string,
+    endpointOverride: ShaiyaEndpointConfig | undefined,
+    allowRetryOn255: boolean
+  ): Promise<ShaiyaLoginSession> {
     this.endpoint = endpointOverride ?? loadShaiyaEndpoint();
     this.lastCredentials = { username, password, endpoint: { ...this.endpoint } };
     this.loginEnc = null;
@@ -2622,6 +2647,7 @@ export class ShaiyaNetworkClient {
     this.stopHeartbeat();
     this.factionState = null;
     this.charListBuffer = [];
+    this.occupiedCharSlots.clear();
 
     logNet('LOGIN', `Iniciando conexión a ${this.endpoint.host}:${this.endpoint.loginPort} (game:${this.endpoint.gamePort}) usuario=${username}`);
     const prevSuppress = this.suppressDisconnectNotice;
@@ -2649,6 +2675,12 @@ export class ShaiyaNetworkClient {
         serverId: 1,
         clientVersion: 0,
       });
+      if (selRes.status === 255 && allowRetryOn255) {
+        logNet('SRV', '0xA202 status=255 (sesión anterior aún cerrándose); reintentando login en 1300ms...');
+        await this.transport.disconnect('login').catch(() => {});
+        await new Promise((r) => window.setTimeout(r, 1300));
+        return this.connectAndLoginInternal(username, password, endpointOverride, false);
+      }
       if (selRes.status !== 0 && selRes.status !== undefined) {
         logNet('SRV', `0xA202 status=${selRes.status}, intentando gamePort configurado`);
       }
@@ -2787,6 +2819,12 @@ export class ShaiyaNetworkClient {
       const selResp = await selPromise;
       const sr = new PacketReader(selResp.payload);
       const selStatus = sr.u8();
+      if (selStatus === 255 && allowRetryOn255) {
+        logNet('SRV', '0xA202 status=255 (sesión anterior aún cerrándose); reintentando login en 1300ms...');
+        await this.transport.disconnect('login').catch(() => {});
+        await new Promise((r) => window.setTimeout(r, 1300));
+        return this.connectAndLoginInternal(username, password, endpointOverride, false);
+      }
       if (selStatus === 0 && sr.remaining >= 4) {
         const ip0 = sr.u8();
         const ip1 = sr.u8();
@@ -2874,18 +2912,19 @@ export class ShaiyaNetworkClient {
   }
 
   private getFreeSlot(preferredSlot?: number): number {
-    const used = new Set(
-      this.charListBuffer
-        .map((c) => c.slot)
-        .filter((s): s is number => typeof s === 'number' && s >= 0 && s <= 4)
-    );
+    const used = new Set<number>(this.occupiedCharSlots);
+    for (const c of this.charListBuffer) {
+      if (typeof c.slot === 'number' && c.slot >= 0 && c.slot <= 4) {
+        used.add(c.slot);
+      }
+    }
     if (typeof preferredSlot === 'number' && preferredSlot >= 0 && preferredSlot <= 4 && !used.has(preferredSlot)) {
       return preferredSlot;
     }
     for (let s = 0; s < 5; s++) {
       if (!used.has(s)) return s;
     }
-    return 0;
+    return -1;
   }
 
   async createCharacter(
@@ -2903,6 +2942,10 @@ export class ShaiyaNetworkClient {
       }
     }
     const slot = this.getFreeSlot(preferredSlot);
+    if (slot < 0) {
+      throw new Error('Todos los espacios de personaje (0-4) están ocupados o pendientes de borrado en el servidor.');
+    }
+    logNet('GAME', `Creando personaje ${name} en slot=${slot}`);
     const { family, job, sex } = optionToServerTuple(option, prefixOverride, sexOverride);
     const growCandidates = [3, 2, 1];
     let lastCode = -1;
@@ -2929,6 +2972,7 @@ export class ShaiyaNetworkClient {
       lastCode = resCode;
 
       if (resCode === 0) {
+        this.occupiedCharSlots.add(slot);
         let synced: SavedCharacter | undefined;
         for (let attempt = 0; attempt < 20; attempt++) {
           synced = this.charListBuffer.find(
@@ -2997,6 +3041,12 @@ export class ShaiyaNetworkClient {
     if (status !== 0) {
       throw new Error(`No se pudo borrar el personaje en el servidor (código ${status}).`);
     }
+    const deletedSlot = found?.slot;
+    if (typeof deletedSlot === 'number' && deletedSlot >= 0 && deletedSlot <= 4) {
+      // ps_game keeps deleted characters in pending-delete (Del=1) on that slot;
+      // targeting it again with 0x0102 makes the server close the socket (Connection reset).
+      this.occupiedCharSlots.add(deletedSlot);
+    }
     this.charListBuffer = this.charListBuffer.filter((c) => c.serverCharId !== numericId && c.id !== charId);
     if (this.session) this.session.characters = [...this.charListBuffer];
     this.events.onCharactersSync?.([...this.charListBuffer]);
@@ -3009,6 +3059,13 @@ export class ShaiyaNetworkClient {
     }
     this.suppressDisconnectNotice = true;
     try {
+      try {
+        await this.transport.disconnect();
+      } catch {
+        // Ignore close errors while resetting stale session
+      }
+      // Allow ps_game/ps_login time to finish tearing down previous billing session
+      await new Promise((r) => window.setTimeout(r, 1300));
       await this.connectAndLogin(creds.username, creds.password, creds.endpoint);
     } finally {
       this.suppressDisconnectNotice = false;
@@ -3040,6 +3097,8 @@ export class ShaiyaNetworkClient {
       this.activeCharName = '';
       this.clearRemotePlayers();
       this.clearServerNpcs();
+      this.charListBuffer = [];
+      this.occupiedCharSlots.clear();
       this.worldPhase = 'returning_to_select';
       try {
         // Send standard 0x0107 return-to-char-select and wait briefly for ack/char list.
@@ -3924,6 +3983,8 @@ export class ShaiyaNetworkClient {
     this.nativeGameManaged = false;
     this.activeCharIdNum = 0;
     this.activeCharName = '';
+    this.charListBuffer = [];
+    this.occupiedCharSlots.clear();
     this.clearRemotePlayers();
     this.clearServerNpcs();
     this.stopHeartbeat();

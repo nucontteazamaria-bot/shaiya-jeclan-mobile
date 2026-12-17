@@ -36,6 +36,7 @@ import {
 import { PlayerAppearance, ShaiyaWorldCanvas, WorldActionBridge } from './game/ShaiyaWorldCanvas';
 import { pvpClient } from './net/pvpClient';
 import { shaiyaClient } from './net/shaiyaClient';
+import { getShaiyaTcpPlugin } from './net/shaiyaTransport';
 import { ShaiyaEndpointConfig, loadShaiyaEndpoint } from './net/shaiyaConfig';
 import {
   ActiveDuelHudState,
@@ -780,19 +781,30 @@ export default function App() {
   const [resolutionPreset, setResolutionPreset] = useState<ResolutionPreset>(loadInitialResolution);
   const [guild, setGuild] = useState<GuildState>(loadInitialGuild);
   const [cameraSensitivity, setCameraSensitivity] = useState(1.0);
+  const isNativePlatform = Boolean(getShaiyaTcpPlugin());
   const [screenOrientation, setScreenOrientation] = useState<'landscape' | 'portrait'>(() => {
     return (localStorage.getItem('shaiya_screen_orientation') as 'landscape' | 'portrait') || 'landscape';
   });
+  const applyScreenOrientation = useCallback((orientation: 'landscape' | 'portrait') => {
+    const nativePlugin = getShaiyaTcpPlugin();
+    if (nativePlugin) {
+      void nativePlugin.setScreenOrientation({ orientation }).catch(() => {});
+    }
+    try {
+      if (screen.orientation && typeof (screen.orientation as any).lock === 'function') {
+        (screen.orientation as any).lock(orientation === 'portrait' ? 'portrait' : 'landscape').catch(() => {});
+      }
+    } catch {}
+  }, []);
+  useEffect(() => {
+    applyScreenOrientation(screenOrientation);
+  }, [screenOrientation, applyScreenOrientation]);
   const handleToggleOrientation = () => {
     sfx.playUiClick();
     const next = screenOrientation === 'landscape' ? 'portrait' : 'landscape';
     setScreenOrientation(next);
     localStorage.setItem('shaiya_screen_orientation', next);
-    try {
-      if (screen.orientation && typeof (screen.orientation as any).lock === 'function') {
-        (screen.orientation as any).lock(next === 'portrait' ? 'portrait' : 'landscape').catch(() => {});
-      }
-    } catch {}
+    applyScreenOrientation(next);
   };
 
   const tabSessionSuffixRef = useRef<string>(
@@ -6056,7 +6068,7 @@ export default function App() {
   );
 
   return (
-    <div className={`relative w-full h-full overflow-hidden bg-[#0e0c09] ${screenOrientation === 'portrait' ? 'max-w-[480px] mx-auto border-x border-[#554020] shadow-2xl' : ''}`}>
+    <div className={`relative w-full h-full overflow-hidden bg-[#0e0c09] ${screenOrientation === 'portrait' && !isNativePlatform ? 'max-w-[480px] mx-auto border-x border-[#554020] shadow-2xl' : ''}`}>
       <OfflineIndicator />
       {/* 3D Shaiya World */}
       <ShaiyaWorldCanvas

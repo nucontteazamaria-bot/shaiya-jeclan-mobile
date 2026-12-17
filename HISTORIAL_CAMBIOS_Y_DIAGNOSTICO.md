@@ -340,6 +340,19 @@ Para la especificación técnica completa y logs de paquetes, consultar:
 
 ---
 
+## Cambio 21 — Fix de cierre de servidor (`Connection reset`) tras borrar/crear personaje y timeout `0xA202 status=255` al volver al selector
+
+### Causa raíz (confirmada en log Android `17:55:25`–`17:56:19`)
+1. **Ranuras pendientes de borrado tratadas como vacías (`Connection reset` en `0x0102`):** Tras borrar un personaje (`0x0103`), `ps_game` lo conserva en la ranura (`slot=0`) con marca `Del=1` (`payload[91] !== 0` en `0x0101`) durante su periodo de gracia. Al ocultar los personajes con `payload[91] !== 0`, `getFreeSlot()` creía que `slot=0` estaba libre y enviaba `0x0102` sobre ese mismo `slot=0`, haciendo que `ps_game` cerrara el socket (`Connection reset`).
+2. **Reconexión inmediata tras `0x0107` (`0xA202 status=255` + timeout `0xA301`):** Cuando `0x0107` tardaba y se reiniciaba la sesión TCP en ~50ms, `ps_login` aún no había liberado el `billingId` anterior y respondía `0xA202 status=255`.
+
+### Solución aplicada (`src/net/shaiyaClient.ts`)
+- Se añade `occupiedCharSlots` para registrar toda ranura con `charId > 0` en `0x0101` (incluidas las pendientes de borrado con `payload[91] !== 0`) o recién borrada mediante `0x0103`, liberándose únicamente cuando `0x0101` devuelve `charId === 0`.
+- `getFreeSlot()` omite esas ranuras ocupadas/pendientes (p. ej. usa `slot=1` si `slot=0` está pendiente de borrado) y muestra un aviso claro si las 5 ranuras (`0..4`) están ocupadas en lugar de forzar `slot=0`.
+- `reconnectToCharacterSelect()` espera `1300ms` tras cerrar los sockets previos antes de reautenticarse, y `connectAndLoginInternal()` reintenta una vez tras `1300ms` si recibe `0xA202 status=255`.
+
+---
+
 ## Parte 4 — Comandos para compilar Web y APK Android
 
 

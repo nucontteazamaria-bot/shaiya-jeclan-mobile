@@ -55,6 +55,9 @@ export interface ShaiyaTcpNativePlugin {
     filename: string;
     content: string;
   }): Promise<{ shared: boolean; path: string }>;
+  setScreenOrientation(opts: {
+    orientation: 'landscape' | 'portrait';
+  }): Promise<void>;
   addListener(
     eventName: 'tcpData' | 'tcpClose' | 'tcpError',
     listenerFunc: (data: {

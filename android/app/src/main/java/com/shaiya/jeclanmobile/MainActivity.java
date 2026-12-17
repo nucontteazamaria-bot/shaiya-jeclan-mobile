@@ -1,6 +1,7 @@
 package com.shaiya.jeclanmobile;
 
 import android.content.Context;
+import android.content.res.Configuration;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -98,6 +99,12 @@ public class MainActivity extends BridgeActivity {
         if (hasFocus) {
             applyImmersiveFullscreen();
         }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        applyImmersiveFullscreen();
     }
 
     @SuppressWarnings("deprecation")

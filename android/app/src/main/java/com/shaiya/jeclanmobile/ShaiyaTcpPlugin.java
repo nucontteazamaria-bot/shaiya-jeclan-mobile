@@ -1,8 +1,10 @@
 package com.shaiya.jeclanmobile;
 
+import android.app.Activity;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -593,6 +595,27 @@ public class ShaiyaTcpPlugin extends Plugin {
         }
         scheduleLogPersist(true);
         call.resolve();
+    }
+
+    @PluginMethod
+    public void setScreenOrientation(PluginCall call) {
+        final String orientation = call.getString("orientation", "landscape");
+        final Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Activity no disponible");
+            return;
+        }
+        final int requested = "portrait".equalsIgnoreCase(orientation)
+            ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+        activity.runOnUiThread(() -> {
+            try {
+                activity.setRequestedOrientation(requested);
+                call.resolve();
+            } catch (Exception ex) {
+                call.reject("No se pudo cambiar la orientación: " + ex.getMessage(), ex);
+            }
+        });
     }
 
     @PluginMethod
