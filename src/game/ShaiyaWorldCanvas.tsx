@@ -5,6 +5,7 @@ import { shaiyaClient } from '../net/shaiyaClient';
 import { loadShaiyaEndpoint } from '../net/shaiyaConfig';
 import { FloatingJoystickState, FloatingJoystickWheel } from '../components/TouchOverlay';
 import {
+  armorPartNeedsRemap,
   ArmorSlotId,
   ArmorSlots,
   attackPrefixFor,
@@ -569,6 +570,8 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
       dispZ: number;
       dispYaw: number;
       atkUntil: number;
+      atkStartMs: number;
+      lastNetAnim: PlayerNetState['anim'];
       hitFlashUntil: number;
       animTime: number;
     }
@@ -745,11 +748,15 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
           wngMdl?.dispose();
           return;
         }
-        const upper = upperRaw && srcMdl && cSpec?.slots.upper ? remapArmorPartToModel(upperRaw, srcMdl, mdl) : upperRaw;
-        const lower = lowerRaw && srcMdl && cSpec?.slots.lower ? remapArmorPartToModel(lowerRaw, srcMdl, mdl) : lowerRaw;
-        const hand = handRaw && srcMdl && cSpec?.slots.hand ? remapArmorPartToModel(handRaw, srcMdl, mdl) : handRaw;
-        const foot = footRaw && srcMdl && cSpec?.slots.foot ? remapArmorPartToModel(footRaw, srcMdl, mdl) : footRaw;
-        const helmet = helmetRaw && srcMdl && cSpec?.slots.helmet ? remapArmorPartToModel(helmetRaw, srcMdl, mdl) : helmetRaw;
+        const remapSlot = (part: typeof upperRaw, isCostumeSlot: boolean) =>
+          part && ((srcMdl && isCostumeSlot) || armorPartNeedsRemap(part, mdl))
+            ? remapArmorPartToModel(part, isCostumeSlot ? srcMdl : null, mdl)
+            : part;
+        const upper = remapSlot(upperRaw, Boolean(cSpec?.slots.upper));
+        const lower = remapSlot(lowerRaw, Boolean(cSpec?.slots.lower));
+        const hand = remapSlot(handRaw, Boolean(cSpec?.slots.hand));
+        const foot = remapSlot(footRaw, Boolean(cSpec?.slots.foot));
+        const helmet = remapSlot(helmetRaw, Boolean(cSpec?.slots.helmet));
 
         disposeRemoteEntry(entry);
         const ent = new ChrEntityInstance(mdl, SKY_COLOR);
@@ -853,6 +860,8 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
             dispZ: rp.z,
             dispYaw: rp.yaw,
             atkUntil: 0,
+            atkStartMs: 0,
+            lastNetAnim: rp.anim,
             hitFlashUntil: 0,
             animTime: Math.random() * 4,
           };
@@ -958,6 +967,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
     let actReverse = false;
     let actCancel = false;
     let actLocks = false;
+    let actIsCombat = false;
     let comboIdx = 0;
     let comboWindow = 0;
     let readyTime = 0;
@@ -980,7 +990,8 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
       hold: boolean,
       locks: boolean,
       cancelOnMove: boolean,
-      reverse = false
+      reverse = false,
+      isCombat = false
     ) => {
       if (!playerEntity) return;
       actClip = clip;
@@ -990,6 +1001,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
       actLocks = locks;
       actCancel = cancelOnMove;
       actReverse = reverse;
+      actIsCombat = isCombat;
     };
 
     // Mobs, auto-approach melee combat & authentic .EFT projectiles
@@ -1006,7 +1018,15 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
       pvpReq?: AttackRequest;
     }[] = [];
     const floatingNums: FloatingNum[] = [];
-    let pendingAttack: (AttackRequest & { targetMobId?: number; targetRemoteId?: string }) | null = null;
+    let pendingAttack:
+      | (AttackRequest & {
+          targetMobId?: number;
+          targetRemoteId?: string;
+          startedAt: number;
+          lastProgressAt: number;
+          bestDist: number;
+        })
+      | null = null;
     let nextFloatId = 1;
     let lastTagsSnapshot: ProjectedMobTag[] = [];
     let lastNpcTagsSnapshot: ProjectedNpcTag[] = [];
@@ -1125,11 +1145,15 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
           shd?.dispose();
           return;
         }
-        const upper = upperRaw && srcMdl && costumeSpec?.slots.upper ? remapArmorPartToModel(upperRaw, srcMdl, chrMdl) : upperRaw;
-        const lower = lowerRaw && srcMdl && costumeSpec?.slots.lower ? remapArmorPartToModel(lowerRaw, srcMdl, chrMdl) : lowerRaw;
-        const hand = handRaw && srcMdl && costumeSpec?.slots.hand ? remapArmorPartToModel(handRaw, srcMdl, chrMdl) : handRaw;
-        const foot = footRaw && srcMdl && costumeSpec?.slots.foot ? remapArmorPartToModel(footRaw, srcMdl, chrMdl) : footRaw;
-        const helmet = helmetRaw && srcMdl && costumeSpec?.slots.helmet ? remapArmorPartToModel(helmetRaw, srcMdl, chrMdl) : helmetRaw;
+        const remapSlot = (part: typeof upperRaw, isCostumeSlot: boolean) =>
+          part && ((srcMdl && isCostumeSlot) || armorPartNeedsRemap(part, chrMdl))
+            ? remapArmorPartToModel(part, isCostumeSlot ? srcMdl : null, chrMdl)
+            : part;
+        const upper = remapSlot(upperRaw, Boolean(costumeSpec?.slots.upper));
+        const lower = remapSlot(lowerRaw, Boolean(costumeSpec?.slots.lower));
+        const hand = remapSlot(handRaw, Boolean(costumeSpec?.slots.hand));
+        const foot = remapSlot(footRaw, Boolean(costumeSpec?.slots.foot));
+        const helmet = remapSlot(helmetRaw, Boolean(costumeSpec?.slots.helmet));
 
         if (playerEntity) {
           worldRoot.remove(playerEntity.group);
@@ -1173,6 +1197,12 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
         ent.updateAnimation('IDLE', 0, true);
         worldRoot.add(ent.group);
         playerEntity = ent;
+        if (actClip && (!ent.hasClip(actClip) || actIsCombat)) {
+          actClip = null;
+          actHold = false;
+          actLocks = false;
+          actIsCombat = false;
+        }
         syncCosmeticMeshes(appearanceRef.current);
         syncCustomGlb(appearanceRef.current);
       } catch {
@@ -1576,6 +1606,9 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
       targetRing.visible = false;
       pendingAttack = null;
       actClip = null;
+      actHold = false;
+      actLocks = false;
+      actIsCombat = false;
 
       if (terrain) {
         worldRoot.remove(terrain.mesh);
@@ -1896,7 +1929,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
         toggleSitAction();
         return;
       }
-      if (actClip && actLocks) return;
+      if (actClip && (actLocks || actIsCombat)) return;
       const curLang = getStoredLanguage();
       const clipMap: Record<
         Exclude<EmoteId, 'sentar'>,
@@ -1939,7 +1972,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
         atkClip = 'ATK1';
       }
       comboWindow = 1.45;
-      startActClip(atkClip, false, false, true, false);
+      startActClip(atkClip, false, false, true, false, true);
       readyTime = 3.5;
       sfx.playWeaponAttack(wClass, req.attackStyle);
 
@@ -2038,7 +2071,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
       }
       if (!playerEntity.hasClip(atkClip)) atkClip = 'ATK1';
       comboWindow = 1.45;
-      startActClip(atkClip, false, false, true, false);
+      startActClip(atkClip, false, false, true, false, true);
       readyTime = 3.5;
       sfx.playWeaponAttack(wClass, req.attackStyle);
       const eftPair = resolveSkillEftPair(req.skillId, req.attackStyle, req.accent);
@@ -2095,7 +2128,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
     bridgeRef.current = {
       triggerAttack: (req) => {
         if (!playerEntity || deadRef.current) return;
-        if (actClip && actLocks) return;
+        if (actClip && (actLocks || (actIsCombat && actTime < Math.min(actDur * 0.78, 0.72)))) return;
 
         // If targeting another player in PvP / Duel, route strike to PvP
         if (selectedRemotePlayerIdRef.current) {
@@ -2122,11 +2155,16 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
             if (actClip && actCancel) {
               actClip = null;
               actHold = false;
+              actIsCombat = false;
             }
+            const nowP = performance.now();
             pendingAttack = {
               ...req,
               rangeMeters: maxRange,
               targetRemoteId: rTarget.data.id,
+              startedAt: nowP,
+              lastProgressAt: nowP,
+              bestDist: dist,
             };
             playerYaw = Math.atan2(rTarget.dispX - playerX, rTarget.dispZ - playerZ);
             return;
@@ -2173,11 +2211,16 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
           if (actClip && actCancel) {
             actClip = null;
             actHold = false;
+            actIsCombat = false;
           }
+          const nowP = performance.now();
           pendingAttack = {
             ...req,
             rangeMeters: effectiveRange,
             targetMobId: target.id,
+            startedAt: nowP,
+            lastProgressAt: nowP,
+            bestDist: dist,
           };
           playerYaw = Math.atan2(target.x - playerX, target.z - playerZ);
           return;
@@ -2190,7 +2233,9 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
         const nowMs = performance.now();
         const attRemote = remoteEntities.get(attackerId);
         if (attRemote) {
-          attRemote.atkUntil = nowMs + 550;
+          const atkDurMs = Math.round((attRemote.entity?.clipDuration('ATK1') ?? 0.85) * 1000);
+          attRemote.atkStartMs = nowMs;
+          attRemote.atkUntil = nowMs + Math.max(450, Math.min(1100, atkDurMs));
         }
         const pair = resolveSkillEftPair(skillId, style, accent);
         if (isLocalTarget) {
@@ -2298,7 +2343,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
         const sel = selectedMobIdRef.current != null ? activeMobs.get(selectedMobIdRef.current) : undefined;
         const selAlive = Boolean(sel && sel.deadUntil === 0);
         return {
-          busy: Boolean((actClip && actLocks) || pendingAttack),
+          busy: Boolean((actClip && (actLocks || actIsCombat)) || pendingAttack),
           manualMoving: lastWantManualMove,
           sitting: actClip === 'DOWN' || actClip === 'SIT_',
           swimming,
@@ -2314,6 +2359,9 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
           return;
         }
         actClip = null;
+        actHold = false;
+        actLocks = false;
+        actIsCombat = false;
         pendingAttack = null;
         autoWalkTarget = null;
         portalPromptCooldownUntil = performance.now() + 4500;
@@ -2664,10 +2712,11 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
     let lastMoveSyncAt = 0;
     let lastSentX = START_X;
     let lastSentZ = START_Z;
+    let lastSentAnim: PlayerNetState['anim'] = 'IDLE';
 
     const animate = (nowMs: number) => {
       rafId = requestAnimationFrame(animate);
-      const dt = Math.min(0.05, (nowMs - lastTime) / 1000);
+      const dt = Math.max(0, Math.min(0.05, (nowMs - lastTime) / 1000));
       lastTime = nowMs;
       const nowSec = nowMs / 1000;
 
@@ -2701,6 +2750,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
         actClip = null;
         actHold = false;
         actLocks = false;
+        actIsCombat = false;
       } else if (!isDeadNow && wasDeadFrame) {
         deathElapsed = 0;
       }
@@ -2726,12 +2776,19 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
 
       if (actClip) {
         actTime += dt;
-        if (actCancel && (wantMove || pendingAttack)) {
+        if (!playerEntity || !playerEntity.hasClip(actClip)) {
           actClip = null;
           actHold = false;
-        } else if (!actHold && actTime >= actDur) {
-          if (actLocks) comboWindow = 1.4;
+          actLocks = false;
+          actIsCombat = false;
+        } else if (actCancel && (wantMove || pendingAttack)) {
           actClip = null;
+          actHold = false;
+          actIsCombat = false;
+        } else if ((!actHold && actTime >= actDur) || !Number.isFinite(actTime) || (!actHold && actTime > 12)) {
+          if (actLocks || actIsCombat) comboWindow = 1.4;
+          actClip = null;
+          actIsCombat = false;
         }
       }
 
@@ -2813,10 +2870,20 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
               const dx = tRp.dispX - playerX;
               const dz = tRp.dispZ - playerZ;
               const dist = Math.hypot(dx, dz);
+              if (dist < pendingAttack.bestDist - 0.12) {
+                pendingAttack.bestDist = dist;
+                pendingAttack.lastProgressAt = nowMs;
+              }
               if (dist <= pendingAttack.rangeMeters) {
                 const req = pendingAttack;
                 pendingAttack = null;
                 executePvpStrike(tRp, req);
+              } else if (
+                nowMs - pendingAttack.startedAt > 4500 ||
+                nowMs - pendingAttack.lastProgressAt > 950
+              ) {
+                pendingAttack = null;
+                idleTime += dt;
               } else {
                 isMoving = true;
                 const mountMult =
@@ -2850,10 +2917,20 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
               const dx = tMob.x - playerX;
               const dz = tMob.z - playerZ;
               const dist = Math.hypot(dx, dz);
+              if (dist < pendingAttack.bestDist - 0.12) {
+                pendingAttack.bestDist = dist;
+                pendingAttack.lastProgressAt = nowMs;
+              }
               if (dist <= pendingAttack.rangeMeters) {
                 const req = pendingAttack;
                 pendingAttack = null;
                 executeStrike(tMob, req);
+              } else if (
+                nowMs - pendingAttack.startedAt > 4500 ||
+                nowMs - pendingAttack.lastProgressAt > 950
+              ) {
+                pendingAttack = null;
+                idleTime += dt;
               } else {
                 isMoving = true;
                 const mountMult =
@@ -2950,6 +3027,8 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
             swimming = true;
             grounded = false;
             actClip = null;
+            actHold = false;
+            actIsCombat = false;
             if (appearanceRef.current.mounted) cbRef.current.onAutoDismount?.();
             effectsWorld?.spawnSwimBurst(playerX, playerZ, true);
             sfx.playWaterEnter();
@@ -3011,20 +3090,24 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
             }
           }
         }
-        if (
-          nowMs - lastMoveSyncAt > 110 &&
-          (isMoving || Boolean(actClip) || Math.hypot(playerX - lastSentX, playerZ - lastSentZ) > 0.08)
-        ) {
+        const netAnim: PlayerNetState['anim'] = isDeadNow
+          ? 'DIE_'
+          : actClip && (actLocks || actIsCombat)
+            ? 'ATK1'
+            : isMoving
+              ? 'RUN_'
+              : 'IDLE';
+        const animChanged = netAnim !== lastSentAnim;
+        const shouldSendMoved =
+          animChanged ||
+          (nowMs - lastMoveSyncAt > 110 &&
+            (isMoving || Boolean(actClip) || Math.hypot(playerX - lastSentX, playerZ - lastSentZ) > 0.08));
+        const shouldSendIdleKeepalive = nowMs - lastMoveSyncAt >= 4000;
+        if (shouldSendMoved || shouldSendIdleKeepalive) {
           lastMoveSyncAt = nowMs;
           lastSentX = playerX;
           lastSentZ = playerZ;
-          const netAnim: PlayerNetState['anim'] = isDeadNow
-            ? 'DIE_'
-            : actClip && actLocks
-              ? 'ATK1'
-              : isMoving
-                ? 'RUN_'
-                : 'IDLE';
+          lastSentAnim = netAnim;
           cbRef.current.onPlayerMove?.(playerX, playerY, playerZ, playerYaw, netAnim);
         }
         if (effectsWorld) {
@@ -3090,6 +3173,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
         ) {
           actClip = null;
           actHold = false;
+          actIsCombat = false;
         }
         if (isDeadNow && playerEntity.hasClip('DIE_')) {
           const dieDur = Math.max(0.4, playerEntity.clipDuration('DIE_'));
@@ -3412,10 +3496,19 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
             rp.entity.setTint(1, 1, 1);
           }
 
+          if (rp.data.anim !== rp.lastNetAnim) {
+            rp.lastNetAnim = rp.data.anim;
+            if (rp.data.anim === 'ATK1' && rp.entity.hasClip('ATK1')) {
+              const atkDurMs = Math.round(rp.entity.clipDuration('ATK1') * 1000);
+              rp.atkStartMs = nowMs;
+              rp.atkUntil = nowMs + Math.max(450, Math.min(1100, atkDurMs));
+            }
+          }
+
           if (rp.data.dead && rp.entity.hasClip('DIE_')) {
             rp.entity.updateAnimation('DIE_', 0.85, false);
           } else if (nowMs < rp.atkUntil && rp.entity.hasClip('ATK1')) {
-            rp.entity.updateAnimation('ATK1', 0.25, false);
+            rp.entity.updateAnimation('ATK1', Math.max(0, (nowMs - rp.atkStartMs) / 1000), false);
           } else if (rp.data.anim === 'ATK1' && rp.entity.hasClip('ATK1')) {
             rp.entity.updateAnimation('ATK1', rp.animTime % 0.65, false);
           } else if (rpMountedActive && rpMountSpec) {

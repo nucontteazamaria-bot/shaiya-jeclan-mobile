@@ -56,6 +56,7 @@ interface ChatPanelProps {
   open: boolean;
   onMinimize: () => void;
   onSendMessage: (channel: Exclude<ChatChannel, 'todo'>, text: string) => void;
+  whisperTargetName?: string | null;
   autoMoveMode?: AutoMoveMode;
   onToggleAutoMove?: (mode: 'walk' | 'run') => void;
 }
@@ -68,7 +69,7 @@ interface ChatLayoutState {
 
 const CHAT_LAYOUT_STORAGE_KEY = 'shaiya_chat_layout_v1';
 
-const CHANNEL_IDS: ChatChannel[] = ['todo', 'normal', 'grupo', 'gremio', 'sistema'];
+const CHANNEL_IDS: ChatChannel[] = ['todo', 'normal', 'grupo', 'gremio', 'susurro'];
 
 function loadChatLayout(): ChatLayoutState {
   if (typeof window === 'undefined') return { x: null, y: null, locked: false };
@@ -100,6 +101,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   open,
   onMinimize,
   onSendMessage,
+  whisperTargetName = null,
   autoMoveMode = 'none',
   onToggleAutoMove,
 }) => {
@@ -169,7 +171,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     e.preventDefault();
     const txt = draft.trim();
     if (!txt) return;
-    const sendChan = activeTab === 'todo' || activeTab === 'sistema' ? 'normal' : activeTab;
+    const sendChan: Exclude<ChatChannel, 'todo'> = activeTab === 'todo' ? 'normal' : activeTab;
     onSendMessage(sendChan, txt);
     setDraft('');
   };
@@ -354,7 +356,11 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           placeholder={
             activeTab === 'todo'
               ? t('chat.placeholder.todo')
-              : t('chat.placeholder.other', { channel: activeChannelLabel })
+              : activeTab === 'susurro'
+                ? whisperTargetName
+                  ? t('chat.placeholder.susurroTarget', { name: whisperTargetName })
+                  : t('chat.placeholder.susurro')
+                : t('chat.placeholder.other', { channel: activeChannelLabel })
           }
           className="flex-1 min-w-0 bg-black/35 border border-[#6e562b]/50 rounded-sm px-2 py-0.5 lg:py-1 text-[11px] text-[#fff6dc] placeholder-[#d6c49d]/65 focus:outline-none focus:border-[#c69d49]"
         />

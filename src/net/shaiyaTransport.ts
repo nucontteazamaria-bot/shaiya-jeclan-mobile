@@ -252,14 +252,15 @@ export class ShaiyaTransport {
         if (!settled) {
           settled = true;
           reject(new Error(`No se pudo abrir puente TCP hacia ${host}:${port}`));
-        } else {
+        } else if (this.websockets[channel] === ws) {
           this.callbacks.onError(channel, `Error de conexión con ${host}:${port}`);
         }
       };
 
       ws.onclose = (ev) => {
         window.clearTimeout(timer);
-        if (this.websockets[channel] === ws) {
+        const isCurrent = this.websockets[channel] === ws;
+        if (isCurrent) {
           delete this.websockets[channel];
         }
         if (!settled) {
@@ -278,7 +279,7 @@ export class ShaiyaTransport {
             return;
           }
           reject(new Error(rawReason));
-        } else {
+        } else if (isCurrent) {
           this.callbacks.onClose(channel, ev.reason || 'Conexión cerrada');
         }
       };
@@ -309,6 +310,10 @@ export class ShaiyaTransport {
     const ws = this.websockets[channel];
     if (ws) {
       delete this.websockets[channel];
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
       try {
         ws.close();
       } catch {

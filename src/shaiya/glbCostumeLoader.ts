@@ -117,7 +117,7 @@ export interface GlbMaterialGradingUniforms {
 
 function createGlbGradingUniforms(): GlbMaterialGradingUniforms {
   return {
-    uGlbBrightness: { value: 1 },
+    uGlbBrightness: { value: 1.5 },
     uGlbContrast: { value: 1 },
     uGlbSaturation: { value: 1 },
     uGlbColor: { value: new THREE.Vector3(1, 1, 1) },
@@ -141,7 +141,7 @@ export class GlbCostumeInstance {
   private readonly retarget: RetargetDriverState | null = null;
   private readonly gradingUniforms: GlbMaterialGradingUniforms;
   private readonly headBoneIdx: number;
-  private readonly faceLight = new THREE.PointLight(0xffffff, 0, 2.5, 1.1);
+  private readonly faceLight = new THREE.PointLight(0xffffff, 1.65, 2.5, 1.1);
   private lastChrEntity: ChrEntityInstance | null = null;
   private readonly disposables: {
     geometries: THREE.BufferGeometry[];
@@ -186,7 +186,7 @@ export class GlbCostumeInstance {
     this.disposables.textures = textures;
     this.group.name = 'CustomGlbCostumeRoot';
     this.faceLight.name = 'CustomGlbFaceLight';
-    this.faceLight.intensity = 0;
+    this.faceLight.intensity = 1.65;
     this.group.add(this.faceLight);
     for (const c of rootChildren) this.group.add(c);
   }
@@ -439,12 +439,12 @@ export class GlbCostumeInstance {
     chrEntity: ChrEntityInstance,
     meta?: CustomGlbCostumeMeta | null
   ): void {
-    const brightness = THREE.MathUtils.clamp(meta?.glbBrightness ?? 1, 0.2, 3.0);
+    const brightness = THREE.MathUtils.clamp(meta?.glbBrightness ?? 1.5, 0.2, 3.0);
     const contrast = THREE.MathUtils.clamp(meta?.glbContrast ?? 1, 0.2, 2.5);
     const saturation = THREE.MathUtils.clamp(meta?.glbSaturation ?? 1, 0, 2.5);
-    const faceIntensity = THREE.MathUtils.clamp(meta?.faceLightIntensity ?? 0, 0, 3.0);
+    const faceIntensity = THREE.MathUtils.clamp(meta?.faceLightIntensity ?? 1, 0, 3.0);
     const faceY = THREE.MathUtils.clamp(meta?.faceLightY ?? 0, -0.8, 0.8);
-    const faceZ = THREE.MathUtils.clamp(meta?.faceLightZ ?? 0, -1.2, 1.2);
+    const faceZ = THREE.MathUtils.clamp(meta?.faceLightZ ?? -0.8, -1.2, 1.2);
     const colorHex = meta?.glbColorHex;
 
     this.gradingUniforms.uGlbBrightness.value = brightness;

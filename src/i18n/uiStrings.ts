@@ -85,8 +85,10 @@ export type UiKey =
   | 'chat.channel.normal'
   | 'chat.channel.grupo'
   | 'chat.channel.gremio'
-  | 'chat.channel.sistema'
+  | 'chat.channel.susurro'
   | 'chat.placeholder.todo'
+  | 'chat.placeholder.susurro'
+  | 'chat.placeholder.susurroTarget'
   | 'chat.placeholder.other'
   | 'chat.sendBtn'
   // Touch & Mount Overlay
@@ -728,8 +730,10 @@ export const UI_STRINGS: Record<AppLanguage, Record<UiKey, string>> = {
     'chat.channel.normal': 'Normal',
     'chat.channel.grupo': 'Grupo',
     'chat.channel.gremio': 'Gremio',
-    'chat.channel.sistema': 'Sistema',
-    'chat.placeholder.todo': 'Escribe mensaje o /town, /rio, /cascada...',
+    'chat.channel.susurro': 'Susurro',
+    'chat.placeholder.todo': 'Escribe mensaje, /w Nombre msg o /gm...',
+    'chat.placeholder.susurro': 'Susurro: @Nombre msg o /w Nombre msg...',
+    'chat.placeholder.susurroTarget': 'Susurrar a {name}...',
     'chat.placeholder.other': 'Mensaje en {channel}...',
     'chat.sendBtn': 'Enviar',
 
@@ -1373,8 +1377,10 @@ export const UI_STRINGS: Record<AppLanguage, Record<UiKey, string>> = {
     'chat.channel.normal': 'Normal',
     'chat.channel.grupo': 'Party',
     'chat.channel.gremio': 'Guild',
-    'chat.channel.sistema': 'System',
-    'chat.placeholder.todo': 'Type message or /town, /rio, /cascada...',
+    'chat.channel.susurro': 'Whisper',
+    'chat.placeholder.todo': 'Type message, /w Name msg or /gm...',
+    'chat.placeholder.susurro': 'Whisper: @Name msg or /w Name msg...',
+    'chat.placeholder.susurroTarget': 'Whisper to {name}...',
     'chat.placeholder.other': 'Message in {channel}...',
     'chat.sendBtn': 'Send',
 
@@ -2018,8 +2024,10 @@ export const UI_STRINGS: Record<AppLanguage, Record<UiKey, string>> = {
     'chat.channel.normal': 'Normal',
     'chat.channel.grupo': 'Grup',
     'chat.channel.gremio': 'Breaslă',
-    'chat.channel.sistema': 'Sistem',
-    'chat.placeholder.todo': 'Scrie mesaj sau /town, /rio, /cascada...',
+    'chat.channel.susurro': 'Șoaptă',
+    'chat.placeholder.todo': 'Scrie mesaj, /w Nume msg sau /gm...',
+    'chat.placeholder.susurro': 'Șoaptă: @Nume msg sau /w Nume msg...',
+    'chat.placeholder.susurroTarget': 'Șoptește lui {name}...',
     'chat.placeholder.other': 'Mesaj în {channel}...',
     'chat.sendBtn': 'Trimite',
 

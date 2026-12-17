@@ -483,6 +483,8 @@ export const StartupScreens: React.FC<StartupScreensProps> = ({
   useEffect(() => {
     setLoginError('');
     setActionError('');
+    setCreateError('');
+    setCreating(false);
     const track = stage === 'login' ? 'bgm_login001' : 'bgm_select01';
     sfx.startMenuMusic(track);
     const unlock = () => sfx.startMenuMusic(track);
@@ -1299,9 +1301,9 @@ export const StartupScreens: React.FC<StartupScreensProps> = ({
                   </p>
                 )}
 
-                {createError && (
+                {(createError || externalError) && (
                   <div className="space-y-1.5 bg-[#3f1414]/80 border border-[#7f2b2b] rounded px-2.5 py-2">
-                    <p className="text-xs text-[#fca5a5]">{createError}</p>
+                    <p className="text-xs text-[#fca5a5]">{createError || externalError}</p>
                     {renderLogButtons(true)}
                   </div>
                 )}

@@ -19,8 +19,11 @@ import {
   QuickPotionsBar,
   ElementSwapBar,
   POTIONS_LAYOUT_KEY,
+  SWAP_BAR_LAYOUT_KEY,
   loadQuickPotionsLayout,
+  loadElementSwapLayout,
   QuickPotionsLayoutState,
+  ElementSwapLayoutState,
   makeGlbSwapRef,
   resolveGlbFromSwapRef,
 } from './components/QuickActionBars';
@@ -74,6 +77,7 @@ import {
   CharacterPrefix,
   ChatChannel,
   ChatMessage,
+  ChatMessageChannel,
   CustomGlbCostumeMeta,
   DEFAULT_SAVED_CHARACTERS,
   EmoteId,
@@ -628,17 +632,19 @@ export default function App() {
     () => getClassSkillKit('luz_elf_mage').hotbar
   );
   const [cooldowns, setCooldowns] = useState<Record<string, number>>({});
+  const skillCooldownUntilRef = useRef<Record<string, number>>({});
   const [potionsLayout, setPotionsLayout] = useState<QuickPotionsLayoutState>(loadQuickPotionsLayout);
+  const [swapBarLayout, setSwapBarLayout] = useState<ElementSwapLayoutState>(loadElementSwapLayout);
   const [quickSwapSlots, setQuickSwapSlots] = useState<(string | null)[]>(() => {
-    if (typeof window === 'undefined') return [null, null, null, null];
+    if (typeof window === 'undefined') return Array(8).fill(null);
     try {
       const raw = window.localStorage.getItem('shaiya_quick_swap_slots_v1');
-      if (!raw) return [null, null, null, null];
+      if (!raw) return Array(8).fill(null);
       const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return [null, null, null, null];
-      return [0, 1, 2, 3].map((idx) => (typeof parsed[idx] === 'string' ? parsed[idx] : null));
+      if (!Array.isArray(parsed)) return Array(8).fill(null);
+      return [0, 1, 2, 3, 4, 5, 6, 7].map((idx) => (typeof parsed[idx] === 'string' ? parsed[idx] : null));
     } catch {
-      return [null, null, null, null];
+      return Array(8).fill(null);
     }
   });
 
@@ -657,6 +663,14 @@ export default function App() {
       // ignore storage errors
     }
   }, [potionsLayout]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SWAP_BAR_LAYOUT_KEY, JSON.stringify(swapBarLayout));
+    } catch {
+      // ignore storage errors
+    }
+  }, [swapBarLayout]);
 
   useEffect(() => {
     try {
@@ -733,6 +747,8 @@ export default function App() {
     targetName: string;
   } | null>(null);
   const [activeDuel, setActiveDuel] = useState<ActiveDuelHudState | null>(null);
+  const activeDuelRef = useRef<ActiveDuelHudState | null>(null);
+  activeDuelRef.current = activeDuel;
   const [duelResult, setDuelResult] = useState<DuelEndSummary | null>(null);
   const [partyState, setPartyState] = useState<PartyState | null>(null);
   const [incomingPartyInvite, setIncomingPartyInvite] = useState<IncomingPartyInvite | null>(null);
@@ -743,6 +759,12 @@ export default function App() {
   const [playersPanelOpen, setPlayersPanelOpen] = useState(false);
   const [whisperOpen, setWhisperOpen] = useState(false);
   const [whisperDraft, setWhisperDraft] = useState('');
+  const [lastWhisperTarget, setLastWhisperTarget] = useState<{ id?: string; name: string } | null>(null);
+  const [hudToast, setHudToast] = useState<{
+    id: number;
+    text: string;
+    tone: 'info' | 'success' | 'warn' | 'error';
+  } | null>(null);
   const [minimapPlayer, setMinimapPlayer] = useState({ x: -205, z: 510, yaw: 0.4 });
   const [minimapMarkers, setMinimapMarkers] = useState<MinimapMarker[]>([]);
   const [minimapInfo, setMinimapInfo] = useState<{ url: string; hHalf: number }>({
@@ -789,15 +811,18 @@ export default function App() {
   const joystickRef = useRef({ x: 0, y: 0 });
   const bridgeRef = useRef<WorldActionBridge | null>(null);
   const networkModeRef = useRef<'online' | 'local'>(networkMode);
+  const onlineSessionActiveRef = useRef<boolean>(false);
   const stageRef = useRef<StartupStage>(stage);
   const activeMapIdRef = useRef<number>(activeMapId);
   const playerRef = useRef<PlayerStats>(player);
+  const playerDeadRef = useRef<boolean>(playerDead);
   const playerFactionRef = useRef<FactionId>('luz');
   const srvRemotePlayersRef = useRef<PlayerNetState[]>(srvRemotePlayers);
   const townRecallTimerRef = useRef<number | null>(null);
   const duelResultTimerRef = useRef<number | null>(null);
   const pendingDuelTimerRef = useRef<number | null>(null);
   const pendingPartyTimerRef = useRef<number | null>(null);
+  const hudToastTimerRef = useRef<number | null>(null);
   const travelRef = useRef<
     (
       destMapId: number,
@@ -811,13 +836,14 @@ export default function App() {
   stageRef.current = stage;
   activeMapIdRef.current = activeMapId;
   playerRef.current = player;
+  playerDeadRef.current = playerDead;
   srvRemotePlayersRef.current = srvRemotePlayers;
 
   useEffect(() => {
     try {
       const existing = loadStoredAccount();
       const payload: StoredAccount =
-        networkMode === 'local'
+        networkMode === 'local' && !onlineSessionActiveRef.current
           ? {
               savedUser,
               chosenFaction,
@@ -933,6 +959,7 @@ export default function App() {
     setAutoCombatConfig(
       loadAutoCombatForClass(opt?.id || ch.optionId || ch.className, kit.skills)
     );
+    skillCooldownUntilRef.current = {};
     setCooldowns({});
     setInventory([
       ...INITIAL_INVENTORY,
@@ -988,8 +1015,24 @@ export default function App() {
     });
   }, []);
 
+  const showHudToast = useCallback(
+    (text: string, tone: 'info' | 'success' | 'warn' | 'error' = 'info', durationMs = 3800) => {
+      if (!text.trim()) return;
+      if (hudToastTimerRef.current) {
+        window.clearTimeout(hudToastTimerRef.current);
+        hudToastTimerRef.current = null;
+      }
+      setHudToast({ id: Date.now() + Math.random(), text, tone });
+      hudToastTimerRef.current = window.setTimeout(() => {
+        hudToastTimerRef.current = null;
+        setHudToast(null);
+      }, durationMs);
+    },
+    []
+  );
+
   const appendChat = useCallback(
-    (channel: Exclude<ChatChannel, 'todo'>, text: string, color = '#ececec', sender?: string) => {
+    (channel: ChatMessageChannel, text: string, color = '#ececec', sender?: string) => {
       const now = new Date();
       const timestamp = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       setChatMessages((prev) => [
@@ -1033,6 +1076,29 @@ export default function App() {
   );
 
   useEffect(() => {
+    if (!activeDuel || activeDuel.status !== 'countdown' || !activeDuel.duelId.startsWith('srv-')) return;
+    if (activeDuel.secondsLeft <= 0) {
+      setActiveDuel((prev) => (prev ? { ...prev, status: 'active', secondsLeft: 0 } : null));
+      sfx.playLevelUp();
+      const startMsg = L('⚔ ¡El duelo ha comenzado!', '⚔ The duel has begun!', '⚔ Duelul a început!');
+      appendChat('sistema', startMsg, '#f87171');
+      showHudToast(startMsg, 'success');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setActiveDuel((prev) => {
+        if (!prev || prev.status !== 'countdown') return prev;
+        const nextSec = prev.secondsLeft - 1;
+        if (nextSec <= 3 && nextSec > 0) {
+          sfx.playUiClick();
+        }
+        return { ...prev, secondsLeft: nextSec };
+      });
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [activeDuel, appendChat, L, showHudToast]);
+
+  useEffect(() => {
     shaiyaClient.setEvents({
       onFactionSync: (faction) => {
         if (networkModeRef.current !== 'online') return;
@@ -1050,13 +1116,18 @@ export default function App() {
         });
       },
       onChat: (channel, text, sender) => {
-        const colorMap: Record<Exclude<ChatChannel, 'todo'>, string> = {
+        const colorMap: Record<ChatMessageChannel, string> = {
           normal: '#f8fafc',
           grupo: '#6ee7b7',
           gremio: '#93c5fd',
+          susurro: '#f472b6',
           sistema: '#f2c94c',
         };
         appendChat(channel, text, colorMap[channel], sender);
+      },
+      onStatusNotice: (text) => {
+        appendChat('sistema', text, '#facc15');
+        showHudToast(text, 'info');
       },
       onPlayerSpawn: (pos) => {
         if (!Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return;
@@ -1328,16 +1399,20 @@ export default function App() {
       },
       onWhisper: ({ fromName, text }) => {
         sfx.playUiClick();
+        if (fromName && fromName.trim()) {
+          setLastWhisperTarget({ name: fromName.trim() });
+        }
         appendChat(
-          'normal',
-          `[${formatUiText(langRef.current, 'world.btnWhisper')}] ${text}`,
+          'susurro',
+          text,
           '#f472b6',
           formatUiText(langRef.current, 'msg.whisperFrom', { name: fromName })
         );
+        showHudToast(`${fromName}: ${text}`, 'info', 3000);
       },
       onDuelInvite: (inv) => {
         sfx.playUiClick();
-        const expiresAt = Date.now() + 30_000;
+        const expiresAt = Date.now() + 11_000;
         setIncomingDuelInvite({
           duelId: `srv-duel-${inv.fromCharId}`,
           fromId: inv.fromId,
@@ -1347,8 +1422,7 @@ export default function App() {
           fromClass: inv.fromClass,
           expiresAt,
         });
-        appendChat(
-          'sistema',
+        const duelMsg =
           inv.fromLevel > 0
             ? formatUiText(langRef.current, 'msg.duelInvited', {
                 name: inv.fromName,
@@ -1359,60 +1433,158 @@ export default function App() {
                 `[Duelo] ¡${inv.fromName} te reta a un combate 1v1!`,
                 `[Duel] ${inv.fromName} challenges you to a 1v1 duel!`,
                 `[Duel] ${inv.fromName} te provoacă la un duel 1v1!`
-              ),
-          '#fde047'
-        );
+              );
+        appendChat('sistema', duelMsg, '#fde047');
+        showHudToast(duelMsg, 'warn');
       },
       onDuelState: (ev) => {
         if (pendingDuelTimerRef.current) {
           window.clearTimeout(pendingDuelTimerRef.current);
           pendingDuelTimerRef.current = null;
         }
-        if (ev.status === 'active' || ev.status === 'accepted') {
+        if (ev.status === 'accepted') {
           setIncomingDuelInvite(null);
-          setPendingOutgoingDuelTarget((prev) => {
-            const oppId = ev.opponentId ?? prev?.targetId ?? '';
-            const oppName = ev.opponentName ?? prev?.targetName ?? 'Rival';
-            const mySrvId = shaiyaClient.getActiveCharId() ?? `srv-${playerRef.current.name}`;
-            if (oppId) {
-              setSelectedMobId(null);
-              setSelectedRemotePlayerId(oppId);
-              setActiveDuel({
-                duelId: `srv-duel-${oppId}`,
-                p1Id: mySrvId,
-                p1Name: playerRef.current.name,
-                p1Faction: playerFactionRef.current,
-                p2Id: oppId,
-                p2Name: oppName,
-                p2Faction: playerFactionRef.current,
-                mapId: activeMapIdRef.current,
-                status: 'active',
-                secondsLeft: 0,
-              });
-            }
-            return null;
-          });
-          sfx.playLevelUp();
-          appendChat(
-            'sistema',
-            L('⚔ ¡El duelo ha comenzado!', '⚔ The duel has begun!', '⚔ Duelul a început!'),
-            '#f87171'
-          );
-        } else if (ev.status === 'declined') {
           setPendingOutgoingDuelTarget(null);
-          sfx.playError();
+          if (ev.opponentId) {
+            setSelectedMobId(null);
+            setSelectedRemotePlayerId(ev.opponentId);
+          }
+        } else if (ev.status === 'countdown') {
+          setIncomingDuelInvite(null);
+          setPendingOutgoingDuelTarget(null);
+          const oppId = ev.opponentId ?? '';
+          const oppName = ev.opponentName ?? 'Rival';
+          const mySrvId = shaiyaClient.getActiveCharId() ?? `srv-${playerRef.current.name}`;
+          if (oppId) {
+            setSelectedMobId(null);
+            setSelectedRemotePlayerId(oppId);
+          }
+          setActiveDuel((prev) => ({
+            duelId: prev?.duelId ?? `srv-duel-${oppId || 'active'}`,
+            p1Id: prev?.p1Id ?? mySrvId,
+            p1Name: prev?.p1Name ?? playerRef.current.name,
+            p1Faction: prev?.p1Faction ?? playerFactionRef.current,
+            p2Id: oppId || prev?.p2Id || 'srv-rival',
+            p2Name: oppName || prev?.p2Name || 'Rival',
+            p2Faction: prev?.p2Faction ?? playerFactionRef.current,
+            mapId: activeMapIdRef.current,
+            status: 'countdown',
+            secondsLeft: ev.secondsLeft ?? 5,
+          }));
+          sfx.playUiClick();
           appendChat(
             'sistema',
-            formatUiText(langRef.current, 'msg.duelDeclined', {
-              name: ev.opponentName || 'Rival',
+            formatUiText(langRef.current, 'msg.duelCountdownStart', {
+              p1: playerRef.current.name,
+              p2: oppName,
             }),
-            '#fca5a5'
+            '#fde047'
           );
-        } else if (ev.status === 'ended') {
+        } else if (ev.status === 'active') {
+          const alreadyActive = activeDuelRef.current?.status === 'active';
+          setIncomingDuelInvite(null);
+          setPendingOutgoingDuelTarget(null);
+          if (ev.opponentId) {
+            setSelectedMobId(null);
+            setSelectedRemotePlayerId(ev.opponentId);
+          }
+          setActiveDuel((prev) =>
+            prev
+              ? { ...prev, status: 'active', secondsLeft: 0 }
+              : {
+                  duelId: `srv-duel-${ev.opponentId ?? 'active'}`,
+                  p1Id: shaiyaClient.getActiveCharId() ?? `srv-${playerRef.current.name}`,
+                  p1Name: playerRef.current.name,
+                  p1Faction: playerFactionRef.current,
+                  p2Id: ev.opponentId ?? 'srv-rival',
+                  p2Name: ev.opponentName ?? 'Rival',
+                  p2Faction: playerFactionRef.current,
+                  mapId: activeMapIdRef.current,
+                  status: 'active',
+                  secondsLeft: 0,
+                }
+          );
+          if (!alreadyActive) {
+            sfx.playLevelUp();
+            const startMsg = L('⚔ ¡El duelo ha comenzado!', '⚔ The duel has begun!', '⚔ Duelul a început!');
+            appendChat('sistema', startMsg, '#f87171');
+            showHudToast(startMsg, 'success');
+          }
+        } else if (ev.status === 'declined') {
           setPendingOutgoingDuelTarget(null);
           setIncomingDuelInvite(null);
           setActiveDuel(null);
-          appendChat('sistema', formatUiText(langRef.current, 'msg.duelCancelled'), '#fde047');
+          sfx.playError();
+          const declinedMsg =
+            ev.code === 2 || ev.code === 4
+              ? L(
+                  `[Duelo] ${ev.opponentName || 'El jugador'} no está disponible o rechazó el combate (código ${ev.code}).`,
+                  `[Duel] ${ev.opponentName || 'Player'} is unavailable or declined the duel (code ${ev.code}).`,
+                  `[Duel] ${ev.opponentName || 'Jucătorul'} nu este disponibil sau a refuzat duelul (cod ${ev.code}).`
+                )
+              : formatUiText(langRef.current, 'msg.duelDeclined', {
+                  name: ev.opponentName || 'Rival',
+                });
+          appendChat('sistema', declinedMsg, '#fca5a5');
+          showHudToast(declinedMsg, 'warn');
+        } else if (ev.status === 'ended') {
+          setPendingOutgoingDuelTarget(null);
+          setIncomingDuelInvite(null);
+          setSelectedRemotePlayerId(null);
+          setWhisperOpen(false);
+          if (ev.isResult) {
+            const myCharNum = shaiyaClient.getActiveCharNumId();
+            const myId = shaiyaClient.getActiveCharId() ?? `srv-${playerRef.current.name}`;
+            const oppId = ev.opponentId ?? 'srv-rival';
+            const oppName = ev.opponentName || 'Rival';
+            const oppState = srvRemotePlayersRef.current.find((rp) => rp.id === oppId);
+            const iWon =
+              typeof ev.winnerCharId === 'number' && ev.winnerCharId > 0
+                ? ev.winnerCharId === myCharNum
+                : typeof ev.loserCharId === 'number' && ev.loserCharId > 0
+                  ? ev.loserCharId !== myCharNum
+                  : playerDeadRef.current
+                    ? false
+                    : oppState?.dead
+                      ? true
+                      : ev.code === 1 || !playerDeadRef.current;
+            const summary: DuelEndSummary = {
+              duelId: `srv-duel-${oppId}`,
+              winnerId: iWon ? myId : oppId,
+              winnerName: iWon ? playerRef.current.name : oppName,
+              loserId: iWon ? oppId : myId,
+              loserName: iWon ? oppName : playerRef.current.name,
+              reason: 'ko',
+            };
+            setActiveDuel(null);
+            setDuelResult(summary);
+            if (duelResultTimerRef.current) {
+              window.clearTimeout(duelResultTimerRef.current);
+            }
+            duelResultTimerRef.current = window.setTimeout(() => {
+              duelResultTimerRef.current = null;
+              setDuelResult(null);
+            }, 6000);
+            if (iWon) {
+              sfx.playLevelUp();
+              const winMsg = formatUiText(langRef.current, 'msg.duelWon', { name: oppName });
+              appendChat('sistema', winMsg, '#4ade80');
+              showHudToast(winMsg, 'success');
+            } else {
+              sfx.playError();
+              const loseMsg = formatUiText(langRef.current, 'msg.duelLost', { name: oppName });
+              appendChat('sistema', loseMsg, '#fca5a5');
+              showHudToast(loseMsg, 'warn');
+            }
+          } else {
+            setActiveDuel(null);
+            const endedMsg =
+              typeof ev.code === 'number' && ev.code > 0
+                ? `${formatUiText(langRef.current, 'msg.duelCancelled')} (código ${ev.code})`
+                : formatUiText(langRef.current, 'msg.duelCancelled');
+            appendChat('sistema', endedMsg, '#fde047');
+            showHudToast(endedMsg, 'info');
+          }
         }
       },
       onPartyInvite: (inv) => {
@@ -1525,6 +1697,8 @@ export default function App() {
             });
             return null;
           });
+          setSelectedRemotePlayerId(null);
+          setWhisperOpen(false);
           sfx.playSpellCast();
           appendChat('grupo', formatUiText(langRef.current, 'msg.partyJoined'), '#6ee7b7');
         }
@@ -1550,12 +1724,12 @@ export default function App() {
         setPlayer((p) => (p.server.startsWith('Shaiya ') ? { ...p, server: 'Shaiya JeClan (Local)' } : p));
         if (wasOnline) {
           const msg = L(
-            `Se perdió la conexión con el servidor (${reason}). Inicia sesión nuevamente.`,
-            `Connection to server lost (${reason}). Please log in again.`,
-            `Conexiunea cu serverul a fost pierdută (${reason}). Autentifică-te din nou.`
+            `Se perdió la conexión con el servidor (${reason}). Inicia sesión nuevamente. Exporta el .txt de diagnóstico abajo si vuelve a ocurrir.`,
+            `Connection to server lost (${reason}). Please log in again. Export the diagnostic .txt below if this happens again.`,
+            `Conexiunea cu serverul a fost pierdută (${reason}). Autentifică-te din nou. Exportă fișierul .txt de diagnostic mai jos dacă se repetă.`
           );
           setStartupExternalError(msg);
-          if (stageRef.current === 'world') {
+          if (stageRef.current !== 'login') {
             sfx.startMenuMusic('bgm_login001');
             setStage('login');
           }
@@ -1568,7 +1742,7 @@ export default function App() {
         );
       },
     });
-  }, [L, appendChat]);
+  }, [L, appendChat, showHudToast]);
 
   const pvpPlayerId = useMemo(() => {
     const base = (activeSavedChar?.id ?? savedUser ?? 'player').replace(/[^a-zA-Z0-9_-]/g, '');
@@ -1764,62 +1938,114 @@ export default function App() {
   );
 
   const dispatchDuelInvite = useCallback(
-    (target: { id: string; name: string; dead?: boolean }) => {
-      if (target.dead) return;
-      let sentOk = false;
+    (target: { id: string; name: string; dead?: boolean; faction?: FactionId }) => {
+      if (playerDeadRef.current) {
+        const msg = L(
+          'No puedes iniciar un combate mientras estás muerto.',
+          'You cannot start a duel while dead.',
+          'Nu poți începe un duel cât timp ești mort.'
+        );
+        sfx.playError();
+        appendChat('sistema', msg, '#fca5a5');
+        showHudToast(msg, 'warn');
+        return false;
+      }
+      if (target.dead) {
+        const msg = L(
+          `${target.name} está muerto y no puede aceptar duelos.`,
+          `${target.name} is dead and cannot duel.`,
+          `${target.name} este mort și nu poate accepta dueluri.`
+        );
+        sfx.playError();
+        appendChat('sistema', msg, '#fca5a5');
+        showHudToast(msg, 'warn');
+        return false;
+      }
+      if (activeDuel) {
+        const msg = L(
+          'Ya estás en un combate de duelo activo.',
+          'You are already in an active duel.',
+          'Ești deja într-un duel activ.'
+        );
+        sfx.playError();
+        appendChat('sistema', msg, '#fca5a5');
+        showHudToast(msg, 'warn');
+        return false;
+      }
       if (networkMode === 'online') {
-        const charId = resolveServerCharNumId(target);
-        if (charId > 0) {
-          sentOk = shaiyaClient.sendDuelInvite(charId, target.name);
+        if (
+          target.faction &&
+          target.faction !== playerFactionRef.current &&
+          activeMapIdRef.current !== 39 &&
+          activeMapIdRef.current !== 40
+        ) {
+          const msg = L(
+            'Los duelos entre bandos distintos solo están permitidos en los mapas 39 y 40.',
+            'Cross-faction duels are only allowed on maps 39 and 40.',
+            'Duelurile între facțiuni diferite sunt permise doar pe hărțile 39 și 40.'
+          );
+          sfx.playError();
+          appendChat('sistema', msg, '#fca5a5');
+          showHudToast(msg, 'warn');
+          return false;
         }
+        const charId = resolveServerCharNumId(target);
+        const blockReason = shaiyaClient.getDuelBlockReason(charId);
+        const sentOk = !blockReason && shaiyaClient.sendDuelInvite(charId, target.name);
         if (!sentOk) {
           sfx.playError();
-          appendChat(
-            'sistema',
+          const errMsg =
+            blockReason ??
             L(
               `${target.name} debe estar visible en el mismo mapa para retarlo a combate.`,
               `${target.name} must be nearby on the same map to duel.`,
               `${target.name} trebuie să fie pe aceeași hartă pentru duel.`
-            ),
-            '#fca5a5'
-          );
-          return;
+            );
+          appendChat('sistema', errMsg, '#fca5a5');
+          showHudToast(errMsg, 'error');
+          return false;
         }
       } else {
-        const wsPeer = findWsPeerForTarget(target);
-        if (wsPeer && pvpClient.isConnected()) {
-          pvpClient.sendDuelInvite(wsPeer.id);
-          sentOk = true;
-        }
-        if (!sentOk) {
+        if (!pvpClient.isConnected()) {
           sfx.playError();
-          appendChat(
-            'sistema',
-            L(
-              `${target.name} debe estar visible en el mismo mapa para retarlo a combate.`,
-              `${target.name} must be nearby on the same map to duel.`,
-              `${target.name} trebuie să fie pe aceeași hartă pentru duel.`
-            ),
-            '#fca5a5'
+          const errMsg = L(
+            'Sin conexión al canal PvP. Espera un segundo a que reconecte.',
+            'Not connected to PvP channel. Please wait a second to reconnect.',
+            'Fără conexiune la canalul PvP. Așteaptă reconectarea.'
           );
-          return;
+          appendChat('sistema', errMsg, '#fca5a5');
+          showHudToast(errMsg, 'error');
+          return false;
         }
+        const wsPeer = findWsPeerForTarget(target);
+        if (!wsPeer) {
+          sfx.playError();
+          const errMsg = L(
+            `${target.name} debe estar visible en el mismo mapa para retarlo a combate.`,
+            `${target.name} must be nearby on the same map to duel.`,
+            `${target.name} trebuie să fie pe aceeași hartă pentru duel.`
+          );
+          appendChat('sistema', errMsg, '#fca5a5');
+          showHudToast(errMsg, 'error');
+          return false;
+        }
+        pvpClient.sendDuelInvite(wsPeer.id);
       }
       setPendingOutgoingDuelTarget({ targetId: target.id, targetName: target.name });
       if (pendingDuelTimerRef.current) window.clearTimeout(pendingDuelTimerRef.current);
+      const inviteTimeoutMs = networkMode === 'online' ? 11_500 : 30_000;
       pendingDuelTimerRef.current = window.setTimeout(() => {
         pendingDuelTimerRef.current = null;
         setPendingOutgoingDuelTarget((cur) => (cur?.targetId === target.id ? null : cur));
-      }, 30_000);
+      }, inviteTimeoutMs);
+      const sentMsg = formatUiText(langRef.current, 'msg.duelInviteSent', { name: target.name });
       if (networkMode === 'online') {
-        appendChat(
-          'sistema',
-          formatUiText(langRef.current, 'msg.duelInviteSent', { name: target.name }),
-          '#fde047'
-        );
+        appendChat('sistema', sentMsg, '#fde047');
       }
+      showHudToast(sentMsg, 'info');
+      return true;
     },
-    [L, appendChat, findWsPeerForTarget, networkMode, resolveServerCharNumId]
+    [L, activeDuel, appendChat, findWsPeerForTarget, networkMode, resolveServerCharNumId, showHudToast]
   );
 
   const dispatchWhisper = useCallback(
@@ -1827,24 +2053,23 @@ export default function App() {
       const trimmed = rawMessage.trim();
       const cleanName = target.name.trim();
       if (!trimmed || !cleanName) return false;
+      setLastWhisperTarget({ id: target.id, name: cleanName });
       if (networkMode === 'online') {
         const sentServer = shaiyaClient.sendWhisper(cleanName, trimmed);
         if (!sentServer) {
           sfx.playError();
-          appendChat(
-            'sistema',
-            L(
-              `No se pudo susurrar a ${cleanName} (espera que el servidor resuelva su nombre).`,
-              `Could not whisper ${cleanName} (waiting for character name).`,
-              `Nu s-a putut șopti lui ${cleanName}.`
-            ),
-            '#fca5a5'
+          const errMsg = L(
+            `No se pudo susurrar a ${cleanName} (espera que el servidor resuelva su nombre).`,
+            `Could not whisper ${cleanName} (waiting for character name).`,
+            `Nu s-a putut șopti lui ${cleanName}.`
           );
+          appendChat('susurro', errMsg, '#fca5a5');
+          showHudToast(errMsg, 'error');
           return false;
         }
         appendChat(
-          'normal',
-          `[${formatUiText(langRef.current, 'world.btnWhisper')}] ${trimmed}`,
+          'susurro',
+          trimmed,
           '#f472b6',
           formatUiText(langRef.current, 'msg.whisperTo', { name: cleanName })
         );
@@ -1856,18 +2081,16 @@ export default function App() {
         return true;
       }
       sfx.playError();
-      appendChat(
-        'sistema',
-        L(
-          `No se pudo susurrar a ${cleanName}.`,
-          `Could not whisper ${cleanName}.`,
-          `Nu s-a putut șopti lui ${cleanName}.`
-        ),
-        '#fca5a5'
+      const errMsg = L(
+        `No se pudo susurrar a ${cleanName} (jugador desconectado).`,
+        `Could not whisper ${cleanName} (player offline).`,
+        `Nu s-a putut șopti lui ${cleanName}.`
       );
+      appendChat('susurro', errMsg, '#fca5a5');
+      showHudToast(errMsg, 'error');
       return false;
     },
-    [L, appendChat, findWsPeerForTarget, networkMode]
+    [L, appendChat, findWsPeerForTarget, networkMode, showHudToast]
   );
 
   useEffect(() => {
@@ -1985,46 +2208,48 @@ export default function App() {
           fromClass: msg.fromClass,
           expiresAt: msg.expiresAt,
         });
-        appendChat(
-          'sistema',
-          formatUiText(langRef.current, 'msg.duelInvited', {
-            name: msg.fromName,
-            level: msg.fromLevel,
-            className: translateClassName(msg.fromClass, langRef.current),
-          }),
-          '#fde047'
-        );
+        const invMsg = formatUiText(langRef.current, 'msg.duelInvited', {
+          name: msg.fromName,
+          level: msg.fromLevel,
+          className: translateClassName(msg.fromClass, langRef.current),
+        });
+        appendChat('sistema', invMsg, '#fde047');
+        showHudToast(invMsg, 'warn');
         return;
       }
 
       if (msg.type === 'duel_invite_sent') {
         setPendingOutgoingDuelTarget({ targetId: msg.targetId, targetName: msg.targetName });
-        appendChat(
-          'sistema',
-          formatUiText(langRef.current, 'msg.duelInviteSent', { name: msg.targetName }),
-          '#fde047'
-        );
+        const sentMsg = formatUiText(langRef.current, 'msg.duelInviteSent', { name: msg.targetName });
+        appendChat('sistema', sentMsg, '#fde047');
+        showHudToast(sentMsg, 'info');
         return;
       }
 
       if (msg.type === 'duel_declined') {
         setPendingOutgoingDuelTarget(null);
         sfx.playError();
-        appendChat('sistema', formatUiText(langRef.current, 'msg.duelDeclined', { name: msg.byName }), '#fca5a5');
+        const decMsg = formatUiText(langRef.current, 'msg.duelDeclined', { name: msg.byName });
+        appendChat('sistema', decMsg, '#fca5a5');
+        showHudToast(decMsg, 'warn');
         return;
       }
 
       if (msg.type === 'duel_expired') {
         if (msg.fromId === pvpPlayerId) setPendingOutgoingDuelTarget(null);
         if (msg.toId === pvpPlayerId) setIncomingDuelInvite(null);
-        appendChat('sistema', formatUiText(langRef.current, 'msg.duelExpired'), '#fde047');
+        const expMsg = formatUiText(langRef.current, 'msg.duelExpired');
+        appendChat('sistema', expMsg, '#fde047');
+        showHudToast(expMsg, 'warn');
         return;
       }
 
       if (msg.type === 'duel_cancelled') {
         if (msg.fromId === pvpPlayerId) setPendingOutgoingDuelTarget(null);
         if (msg.toId === pvpPlayerId) setIncomingDuelInvite(null);
-        appendChat('sistema', formatUiText(langRef.current, 'msg.duelCancelled'), '#fde047');
+        const canMsg = formatUiText(langRef.current, 'msg.duelCancelled');
+        appendChat('sistema', canMsg, '#fde047');
+        showHudToast(canMsg, 'info');
         return;
       }
 
@@ -2090,6 +2315,8 @@ export default function App() {
         const iLost = msg.loserId === pvpPlayerId;
         if (!iWon && !iLost) return;
         setActiveDuel(null);
+        setSelectedRemotePlayerId(null);
+        setWhisperOpen(false);
         setDuelResult({
           duelId: msg.duelId,
           winnerId: msg.winnerId,
@@ -2283,6 +2510,10 @@ export default function App() {
 
       if (msg.type === 'party_state') {
         setPendingOutgoingPartyTarget(null);
+        if (msg.party && msg.party.members.length > partyMemberCountRef.current) {
+          setSelectedRemotePlayerId(null);
+          setWhisperOpen(false);
+        }
         setPartyState((prev) => {
           if (!prev && msg.party) {
             sfx.playSpellCast();
@@ -2321,11 +2552,20 @@ export default function App() {
 
       if (msg.type === 'world_chat_msg') {
         if (msg.channel === 'whisper') {
-          const label =
-            msg.fromId === pvpPlayerId
-              ? formatUiText(langRef.current, 'msg.whisperTo', { name: msg.targetName ?? 'Player' })
-              : formatUiText(langRef.current, 'msg.whisperFrom', { name: msg.fromName });
-          appendChat('normal', `[${formatUiText(langRef.current, 'world.btnWhisper')}] ${msg.text}`, '#f472b6', label);
+          const isMine = msg.fromId === pvpPlayerId;
+          const peerName = isMine ? (msg.targetName ?? 'Player') : msg.fromName;
+          const peerId = isMine ? msg.targetId : msg.fromId;
+          if (peerName) {
+            setLastWhisperTarget({ id: peerId, name: peerName });
+          }
+          const label = isMine
+            ? formatUiText(langRef.current, 'msg.whisperTo', { name: peerName })
+            : formatUiText(langRef.current, 'msg.whisperFrom', { name: peerName });
+          appendChat('susurro', msg.text, '#f472b6', label);
+          if (!isMine) {
+            sfx.playUiClick();
+            showHudToast(`${msg.fromName}: ${msg.text}`, 'info', 3000);
+          }
         } else {
           appendChat('normal', msg.text, '#f8fafc', msg.fromName);
         }
@@ -2351,25 +2591,21 @@ export default function App() {
 
       if (msg.type === 'gm_notice') {
         sfx.playSpellCast();
-        appendChat(
-          'sistema',
-          `[${msg.global ? 'ANUNCIO GM' : 'GM'} · ${msg.fromName}] ${msg.text}`,
-          '#facc15'
-        );
+        const noticeText = `[${msg.global ? 'ANUNCIO GM' : 'GM'} · ${msg.fromName}] ${msg.text}`;
+        appendChat('sistema', noticeText, '#facc15');
+        showHudToast(noticeText, 'info', 4500);
         return;
       }
 
       if (msg.type === 'gm_summon') {
         sfx.playSpellCast();
-        appendChat(
-          'sistema',
-          L(
-            `[GM] ${msg.fromName} te ha invocado a su posición.`,
-            `[GM] ${msg.fromName} summoned you to their location.`,
-            `[GM] ${msg.fromName} te-a convocat la poziția sa.`
-          ),
-          '#c084fc'
+        const summonText = L(
+          `[GM] ${msg.fromName} te ha invocado a su posición.`,
+          `[GM] ${msg.fromName} summoned you to their location.`,
+          `[GM] ${msg.fromName} te-a convocat la poziția sa.`
         );
+        appendChat('sistema', summonText, '#c084fc');
+        showHudToast(summonText, 'info');
         if (msg.mapId !== activeMapIdRef.current) {
           travelRef.current(msg.mapId, msg.x, msg.z, `GM ${msg.fromName}`);
         } else {
@@ -2380,7 +2616,12 @@ export default function App() {
 
       if (msg.type === 'pvp_error') {
         sfx.playError();
+        const errLower = msg.message.toLowerCase();
+        if (errLower.includes('duel') || errLower.includes('invit') || errLower.includes('pvp')) {
+          setPendingOutgoingDuelTarget(null);
+        }
         appendChat('sistema', `[PvP] ${msg.message}`, '#fca5a5');
+        showHudToast(msg.message, 'error');
       }
     });
 
@@ -2392,7 +2633,7 @@ export default function App() {
         duelResultTimerRef.current = null;
       }
     };
-  }, [L, appendChat, awardPlayerExpAndGold, playerFaction, pvpPlayerId, started]);
+  }, [L, appendChat, awardPlayerExpAndGold, playerFaction, pvpPlayerId, showHudToast, started]);
 
   // Auto-dismiss expired incoming invites cleanly
   useEffect(() => {
@@ -2411,10 +2652,10 @@ export default function App() {
 
   useEffect(() => {
     if (!started) return;
+    pvpClient.syncJoin(latestNetStateRef.current());
     if (liveAppearance.customGlbCostume) {
       void publishSharedGlbBuffer(liveAppearance.customGlbCostume);
     }
-    pvpClient.syncJoin(latestNetStateRef.current());
     pvpClient.sendAppearanceUpdate({
       prefix: liveAppearance.prefix,
       armorTier: liveAppearance.armorTier ?? '1',
@@ -2561,7 +2802,13 @@ export default function App() {
       if (!skillId || playerDead) return;
       const sk = skills.find((s) => s.id === skillId);
       if (!sk || sk.category === 'Passive') return;
-      if ((cooldowns[skillId] ?? 0) > 0) return;
+      const triggerNowMs = Date.now();
+      if (
+        (cooldowns[skillId] ?? 0) > 0 ||
+        (skillCooldownUntilRef.current[skillId] ?? 0) > triggerNowMs
+      ) {
+        return;
+      }
 
       const skLoc = translateSkill(sk, langRef.current);
 
@@ -2607,6 +2854,7 @@ export default function App() {
           } else {
             pvpClient.sendAllyHeal(allyTarget.id, healed);
           }
+          skillCooldownUntilRef.current[skillId] = triggerNowMs + sk.cooldownSec * 1000;
           setCooldowns((c) => ({ ...c, [skillId]: sk.cooldownSec }));
           return;
         }
@@ -2619,6 +2867,7 @@ export default function App() {
           hp: Math.min(p.maxHp, p.hp + healed),
         }));
         pvpClient.sendHeal(nextHp);
+        skillCooldownUntilRef.current[skillId] = triggerNowMs + sk.cooldownSec * 1000;
         setCooldowns((c) => ({ ...c, [skillId]: sk.cooldownSec }));
         if (networkMode === 'online') {
           shaiyaClient.sendAttackOrSkill(sk.id, null, false, sk.sqlSkillId, 'player');
@@ -2651,6 +2900,7 @@ export default function App() {
                 atkMax: p.atkMax + atkBonus,
               }),
         }));
+        skillCooldownUntilRef.current[skillId] = triggerNowMs + sk.cooldownSec * 1000;
         setCooldowns((c) => ({ ...c, [skillId]: sk.cooldownSec }));
         if (networkMode === 'online') {
           shaiyaClient.sendAttackOrSkill(sk.id, null, false, sk.sqlSkillId, 'player');
@@ -2672,6 +2922,7 @@ export default function App() {
 
       if (sk.combatMode === 'portal' || sk.id === 'portal_ciudad' || sk.sqlSkillId === 192) {
         setPlayer((p) => ({ ...p, mp: Math.max(0, p.mp - sk.mpCost) }));
+        skillCooldownUntilRef.current[skillId] = triggerNowMs + sk.cooldownSec * 1000;
         setCooldowns((c) => ({ ...c, [skillId]: sk.cooldownSec }));
         executeTownRecall();
         return;
@@ -2742,6 +2993,7 @@ export default function App() {
         mp: Math.max(0, p.mp - sk.mpCost),
         sp: Math.max(0, p.sp - sk.spCost),
       }));
+      skillCooldownUntilRef.current[skillId] = triggerNowMs + sk.cooldownSec * 1000;
       setCooldowns((c) => ({ ...c, [skillId]: sk.cooldownSec }));
       if (networkMode === 'online' && !selectedRemotePlayerId) {
         shaiyaClient.sendAttackOrSkill(
@@ -2796,6 +3048,20 @@ export default function App() {
       const invId =
         kind === 'hp' ? 'inv_hp_pot' : kind === 'mp' ? 'inv_mp_pot' : 'inv_sp_pot';
       const item =
+        inventory.find(
+          (i) =>
+            i.qty > 0 &&
+            !i.equipped &&
+            typeof i.bag === 'number' &&
+            i.bag >= 1 &&
+            i.bag <= 5 &&
+            typeof i.bagSlot === 'number' &&
+            (kind === 'hp'
+              ? i.kind === 'potion_hp'
+              : kind === 'mp'
+                ? i.kind === 'potion_mp'
+                : i.kind === 'potion_sp')
+        ) ??
         inventory.find((i) => i.id === invId && i.qty > 0) ??
         inventory.find(
           (i) =>
@@ -2828,7 +3094,9 @@ export default function App() {
         shaiyaClient.sendUseItem(item.bag, item.bagSlot);
       }
       setInventory((prev) =>
-        prev.map((i) => (i.id === item.id ? { ...i, qty: i.qty - 1 } : i))
+        prev
+          .map((i) => (i.id === item.id ? { ...i, qty: Math.max(0, i.qty - 1) } : i))
+          .filter((i) => i.id === 'inv_hp_pot' || i.id === 'inv_mp_pot' || i.id === 'inv_sp_pot' || i.qty > 0)
       );
       if (kind === 'hp') {
         pvpClient.sendHeal(Math.min(player.maxHp, player.hp + 140));
@@ -2966,7 +3234,7 @@ export default function App() {
       for (const healId of cfg.healSkillIds) {
         const sk = skills.find((s) => s.id === healId && s.combatMode === 'heal');
         if (!sk) continue;
-        if ((cooldowns[sk.id] ?? 0) > 0) continue;
+        if ((cooldowns[sk.id] ?? 0) > 0 || (skillCooldownUntilRef.current[sk.id] ?? 0) > now) continue;
         if (player.mp < sk.mpCost || player.sp < sk.spCost) continue;
         if (selectedRemotePlayerId) {
           setSelectedRemotePlayerId(null);
@@ -2978,14 +3246,20 @@ export default function App() {
     }
 
     // 2) Auto Potions Z / X (with 1.4s cooldown guard)
-    const hpQty = inventory.find((i) => i.id === 'inv_hp_pot')?.qty ?? 0;
+    const hpQty = inventory.reduce(
+      (sum, i) => (i.id === 'inv_hp_pot' || i.kind === 'potion_hp' ? sum + Math.max(0, i.qty) : sum),
+      0
+    );
     if (cfg.useHpPotion && hpPct <= cfg.hpPotionThresholdPct && hpQty > 0 && now - lastAutoHpPotAtRef.current >= 1400) {
       lastAutoHpPotAtRef.current = now;
       useQuickPotion('hp');
       setAutoCombatStatus(L('Poc. HP', 'HP Pot', 'Pot. HP'));
     }
 
-    const mpQty = inventory.find((i) => i.id === 'inv_mp_pot')?.qty ?? 0;
+    const mpQty = inventory.reduce(
+      (sum, i) => (i.id === 'inv_mp_pot' || i.kind === 'potion_mp' ? sum + Math.max(0, i.qty) : sum),
+      0
+    );
     if (cfg.useMpPotion && mpPct <= cfg.mpPotionThresholdPct && mpQty > 0 && now - lastAutoMpPotAtRef.current >= 1400) {
       lastAutoMpPotAtRef.current = now;
       useQuickPotion('mp');
@@ -2998,7 +3272,7 @@ export default function App() {
         const sk = skills.find((s) => s.id === buffId && s.combatMode === 'buff');
         if (!sk) continue;
         if ((activeBuffsUntilRef.current[sk.id] ?? 0) > now + 3000) continue;
-        if ((cooldowns[sk.id] ?? 0) > 0) continue;
+        if ((cooldowns[sk.id] ?? 0) > 0 || (skillCooldownUntilRef.current[sk.id] ?? 0) > now) continue;
         if (player.mp < sk.mpCost || player.sp < sk.spCost) continue;
         triggerSkill(sk.id);
         setAutoCombatStatus('Buff');
@@ -3057,7 +3331,7 @@ export default function App() {
             (s.combatMode === 'melee' || s.combatMode === 'arrow' || s.combatMode === 'magic')
         );
         if (!sk) continue;
-        if ((cooldowns[sk.id] ?? 0) > 0) continue;
+        if ((cooldowns[sk.id] ?? 0) > 0 || (skillCooldownUntilRef.current[sk.id] ?? 0) > now) continue;
         if (player.mp < sk.mpCost || player.sp < sk.spCost) continue;
         autoSeqIndexRef.current = (idx + 1) % len;
         triggerSkill(sk.id);
@@ -3074,6 +3348,7 @@ export default function App() {
       if (
         basicSk &&
         (cooldowns[basicSk.id] ?? 0) <= 0 &&
+        (skillCooldownUntilRef.current[basicSk.id] ?? 0) <= now &&
         player.mp >= basicSk.mpCost &&
         player.sp >= basicSk.spCost
       ) {
@@ -3095,7 +3370,7 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (document.activeElement?.tagName === 'INPUT') return;
-      if (!started) return;
+      if (!started || e.repeat) return;
       switch (e.code) {
         case 'KeyT':
           toggleWindow('status');
@@ -3442,7 +3717,7 @@ export default function App() {
       }
     }
 
-    sfx.playPurchase();
+    sfx.playPotion();
     setInventory((prev) => {
       const existing = prev.find((i) => {
         if (item.wingsId && i.wingsId === item.wingsId) return true;
@@ -3514,7 +3789,7 @@ export default function App() {
     } else if (item.price > 0) {
       setPlayer((p) => ({ ...p, apPoints: Math.max(0, p.apPoints - item.price) }));
     }
-    sfx.playPurchase();
+    sfx.playPotion();
     appendChat(
       'sistema',
       formatUiText(langRef.current, 'msg.giftSent', { name: locItemName, target: cleanTarget }),
@@ -3858,17 +4133,6 @@ export default function App() {
     void handleSyncPatchMobile(true);
   }, [handleSyncPatchMobile, started]);
 
-  const handleAssignSwapSlot = useCallback((slotIdx: number, itemId: string | null) => {
-    if (slotIdx < 0 || slotIdx >= 4) return;
-    sfx.playUiClick();
-    setQuickSwapSlots((prev) => {
-      const next = [...prev];
-      while (next.length < 4) next.push(null);
-      next[slotIdx] = itemId;
-      return next;
-    });
-  }, []);
-
   useEffect(() => {
     let alive = true;
     void listCustomGlbCostumes().then((list) => {
@@ -3939,6 +4203,15 @@ export default function App() {
     [appendChat]
   );
 
+  const handleAssignSwapSlot = useCallback((slotIdx: number, itemId: string | null) => {
+    setQuickSwapSlots((prev) => {
+      const next = [...prev];
+      while (next.length < 8) next.push(null);
+      next[slotIdx] = itemId;
+      return next;
+    });
+  }, []);
+
   const handleUploadGlbForSwapSlot = useCallback(
     async (slotIdx: number, file: File) => {
       try {
@@ -3974,7 +4247,7 @@ export default function App() {
         if (prevRef) {
           setQuickSwapSlots((prev) => {
             const next = [...prev];
-            while (next.length < 4) next.push(null);
+            while (next.length < 8) next.push(null);
             const rawPrevId = prevRef!.startsWith('glb:') ? prevRef!.slice(4) : prevRef!;
             const otherIdx = next.findIndex((s) => s === prevRef || s === rawPrevId);
             if (otherIdx >= 0 && otherIdx !== slotIdx) {
@@ -4014,7 +4287,7 @@ export default function App() {
       if (prevRef) {
         setQuickSwapSlots((prev) => {
           const next = [...prev];
-          while (next.length < 4) next.push(null);
+          while (next.length < 8) next.push(null);
           const rawPrevId = prevRef!.startsWith('glb:') ? prevRef!.slice(4) : prevRef!;
           const otherIdx = next.findIndex((s) => s === prevRef || s === rawPrevId);
           if (otherIdx >= 0 && otherIdx !== slotIdx) {
@@ -4082,6 +4355,18 @@ export default function App() {
     }
     const item = inventory.find((i) => i.id === itemId);
     if (!item) return;
+    if (item.kind === 'potion_hp') {
+      useQuickPotion('hp');
+      return;
+    }
+    if (item.kind === 'potion_mp') {
+      useQuickPotion('mp');
+      return;
+    }
+    if (item.kind === 'potion_sp') {
+      useQuickPotion('sp');
+      return;
+    }
     sfx.playUiClick();
     if (equipGearItem(item)) return;
     appendChat(
@@ -4146,7 +4431,11 @@ export default function App() {
     setPlayer((p) => ({ ...p, gold: p.gold - shopItem.price }));
     const locName = translateItemName(shopItem.name, langRef.current);
 
-    if (shopItem.kind === 'potion_hp' || shopItem.kind === 'potion_mp' || shopItem.kind === 'potion_sp') {
+    if (
+      shopItem.kind === 'potion_hp' ||
+      shopItem.kind === 'potion_mp' ||
+      shopItem.kind === 'potion_sp'
+    ) {
       const targetId =
         shopItem.kind === 'potion_hp'
           ? 'inv_hp_pot'
@@ -4888,37 +5177,57 @@ export default function App() {
 
   const handleSendChat = (channel: Exclude<ChatChannel, 'todo'>, text: string) => {
     sfx.playUiClick();
-    const cmd = text.trim().toLowerCase();
-    if (cmd === '/sit' || cmd === '/sentar') {
+    const rawTrim = text.trim();
+    if (!rawTrim) return;
+    const firstWsIdx = rawTrim.search(/\s/);
+    const verb = (firstWsIdx === -1 ? rawTrim : rawTrim.slice(0, firstWsIdx)).toLowerCase();
+    const argsRaw = firstWsIdx === -1 ? '' : rawTrim.slice(firstWsIdx + 1).trim();
+    const argTokens = argsRaw ? argsRaw.split(/\s+/) : [];
+    const cmd = rawTrim.toLowerCase();
+
+    const notifyGm = (msg: string, tone: 'info' | 'success' | 'warn' | 'error' = 'info') => {
+      const color =
+        tone === 'error'
+          ? '#fca5a5'
+          : tone === 'success'
+            ? '#86efac'
+            : tone === 'warn'
+              ? '#fde047'
+              : '#facc15';
+      appendChat('sistema', msg, color);
+      showHudToast(msg, tone);
+    };
+
+    if (verb === '/sit' || verb === '/sentar') {
       bridgeRef.current?.triggerEmote('sentar');
       pvpClient.sendEmote('sentar');
       return;
     }
-    if (cmd === '/saludo' || cmd === '/wave') {
+    if (verb === '/saludo' || verb === '/wave') {
       bridgeRef.current?.triggerEmote('saludo');
       pvpClient.sendEmote('saludo');
       return;
     }
-    if (cmd === '/suplicar' || cmd === '/bow' || cmd === '/reverencia') {
+    if (verb === '/suplicar' || verb === '/bow' || verb === '/reverencia') {
       bridgeRef.current?.triggerEmote('suplicar');
       pvpClient.sendEmote('suplicar');
       return;
     }
-    if (cmd === '/triunfo' || cmd === '/victoria' || cmd === '/emocion') {
+    if (verb === '/triunfo' || verb === '/victoria' || verb === '/emocion') {
       bridgeRef.current?.triggerEmote('triunfo');
       pvpClient.sendEmote('triunfo');
       return;
     }
-    if (cmd === '/provocar' || cmd === '/taunt') {
+    if (verb === '/provocar' || verb === '/taunt') {
       bridgeRef.current?.triggerEmote('provocar');
       pvpClient.sendEmote('provocar');
       return;
     }
-    if (cmd === '/mapa' || cmd === '/portales' || cmd === '/portal') {
+    if (verb === '/mapa' || verb === '/portales' || verb === '/portal') {
       setPortalModalState({ open: true, activePortalId: null });
       return;
     }
-    if (cmd === '/lago' || cmd === '/agua' || cmd === '/rio') {
+    if (verb === '/lago' || verb === '/agua' || verb === '/rio') {
       if (networkMode === 'online') {
         handleTravelToMap(1, -216, 396, 'Río de Etain');
       } else if (activeMapId !== 1) {
@@ -4929,7 +5238,7 @@ export default function App() {
       }
       return;
     }
-    if (cmd === '/cascada') {
+    if (verb === '/cascada') {
       if (networkMode === 'online') {
         handleTravelToMap(1, 108, 774, 'Cascada Oriental');
       } else if (activeMapId !== 1) {
@@ -4940,7 +5249,7 @@ export default function App() {
       }
       return;
     }
-    if (cmd === '/inicio' || cmd === '/apulune') {
+    if (verb === '/inicio' || verb === '/apulune') {
       if (networkMode === 'online') {
         executeTownRecall();
       } else if (activeMapId !== 1) {
@@ -4951,84 +5260,89 @@ export default function App() {
       }
       return;
     }
-    if (cmd === '/personaje') {
+    if (verb === '/personaje') {
       void handleExitToCharacterSelect();
       return;
     }
-    if (cmd === '/clear') {
+    if (verb === '/clear') {
       setChatMessages([]);
       return;
     }
-    if (cmd === '/town' || cmd === '/pueblo') {
+    if (verb === '/town' || verb === '/pueblo') {
       executeTownRecall();
       return;
     }
-    if (cmd === '/iclear' || cmd.startsWith('/iclear ')) {
-      const targetName = text.trim().slice(7).trim();
+    if (verb === '/iclear' || verb === '/clearinv') {
+      const targetName = argsRaw;
       if (networkMode === 'online') {
-        shaiyaClient.sendInstantClearInventory(targetName || undefined);
+        const sent = shaiyaClient.sendInstantClearInventory(targetName || undefined);
+        if (!sent) {
+          sfx.playError();
+          notifyGm('[GM] No se pudo enviar /iclear (espera a sincronizar la sesión en el mapa).', 'error');
+          return;
+        }
       }
       if (!targetName || targetName.toLowerCase() === player.name.toLowerCase()) {
         setInventory((prev) => prev.filter((i) => i.equipped));
       }
-      appendChat('sistema', formatUiText(langRef.current, 'msg.cmdInvCleared'), '#fde047');
+      notifyGm(formatUiText(langRef.current, 'msg.cmdInvCleared'), 'warn');
       return;
     }
-    if (cmd === '/eclear' || cmd.startsWith('/eclear ')) {
-      const targetName = text.trim().slice(7).trim();
+    if (verb === '/eclear' || verb === '/clearequip') {
+      const targetName = argsRaw;
       if (networkMode === 'online') {
-        shaiyaClient.sendInstantClearEquipment(targetName || undefined);
+        const sent = shaiyaClient.sendInstantClearEquipment(targetName || undefined);
+        if (!sent) {
+          sfx.playError();
+          notifyGm('[GM] No se pudo enviar /eclear (espera a sincronizar la sesión en el mapa).', 'error');
+          return;
+        }
       }
       if (!targetName || targetName.toLowerCase() === player.name.toLowerCase()) {
         setInventory((prev) => prev.filter((i) => !i.equipped));
       }
-      appendChat('sistema', formatUiText(langRef.current, 'msg.cmdEquipCleared'), '#fde047');
+      notifyGm(formatUiText(langRef.current, 'msg.cmdEquipCleared'), 'warn');
       return;
     }
-    if (cmd === '/gmhelp' || cmd === '/gm' || cmd === '/help' || cmd === '/cmds' || cmd === '/ayuda') {
-      appendChat(
-        'sistema',
-        '[GM] /xset (o /set) [pj] <level|gold|statpoint|skillpoint|str|dex|rec|int|wis|luc|exp> <val> · /xgetitem (o /item, /give) <type> <id> [cant] · /cmove (o /move, /warp) <mapa> [x z] · /bmove (o /tp) <x> <z> [mapa] · /xcure (o /heal) [pj] · /iclear · /eclear · /asummon <pj> · /xcall <1|2> · /notice (o /nt) <txt> · /gmnotice <txt> · /pvpon · /pvpoff · /kick <pj> · /alianza <pj>',
-        '#facc15'
+    if (verb === '/gmhelp' || verb === '/gm') {
+      notifyGm(
+        '[GM] /xset [pj] <level|gold|statpoint|skillpoint|str|dex|rec|int|wis|luc|exp> <val> · /xgetitem <type> <id> [cant] · /cmove <mapa|pj> [x z] · /bmove <x> <z> [mapa] · /xcure [pj] · /iclear [pj] · /eclear [pj] · /asummon <pj> · /xcall <1|2> · /notice <txt> · /gmnotice <txt> · /pvpon · /pvpoff · /kick <pj>',
+        'info'
       );
       return;
     }
-    const cleanName = (n: string) => n.replace(/^\[(?:GM|ADM|DEV|MOD)\]\s*/i, '').trim().toLowerCase();
-    const isSelfTarget = (t: string) => {
-      if (!t) return true;
-      const tLow = t.trim().toLowerCase();
-      const myLow = player.name.trim().toLowerCase();
-      return tLow === 'yo' || tLow === 'me' || tLow === myLow || cleanName(tLow) === cleanName(myLow);
-    };
-
-    if (cmd === '/xset' || cmd === '/set' || cmd.startsWith('/xset ') || cmd.startsWith('/set ')) {
-      const tokens = text.trim().split(/\s+/).slice(1);
+    if (verb === '/xset' || verb === '/set') {
       let targetName = player.name;
       let attrRaw = '';
       let valRaw = '';
-      if (tokens.length >= 3) {
-        targetName = isSelfTarget(tokens[0]) ? player.name : tokens[0];
-        attrRaw = tokens[1].toLowerCase();
-        valRaw = tokens[2];
-      } else if (tokens.length === 2) {
-        attrRaw = tokens[0].toLowerCase();
-        valRaw = tokens[1];
+      if (argTokens.length >= 3) {
+        targetName = argTokens[0].toLowerCase() === 'yo' ? player.name : argTokens[0];
+        attrRaw = argTokens[1].toLowerCase();
+        valRaw = argTokens[2];
+      } else if (argTokens.length === 2) {
+        attrRaw = argTokens[0].toLowerCase();
+        valRaw = argTokens[1];
       }
       const attrSpec = XSET_ATTR_MAP[attrRaw];
       const val = Number(valRaw);
       if (!attrSpec || !Number.isFinite(val) || val < 0) {
-        appendChat(
-          'sistema',
-          '[GM] Uso: /xset [personaje] <level|gold|statpoint|skillpoint|str|dex|rec|int|wis|luc|exp|kill|death|grow> <valor> (Ej: /xset level 80)',
-          '#fca5a5'
+        sfx.playError();
+        notifyGm(
+          '[GM] Uso: /xset [personaje] <level|gold|statpoint|skillpoint|str|dex|rec|int|wis|luc|exp|kill|death|grow> <valor>',
+          'error'
         );
         return;
       }
       const intVal = Math.floor(val);
       if (networkMode === 'online') {
-        shaiyaClient.sendGmXSet(targetName, attrSpec.idx, intVal);
+        const sent = shaiyaClient.sendGmXSet(targetName, attrSpec.idx, intVal);
+        if (!sent) {
+          sfx.playError();
+          notifyGm('[GM] No se pudo enviar /xset (sesión en mapa aún sincronizando).', 'error');
+          return;
+        }
       }
-      if (isSelfTarget(targetName)) {
+      if (targetName.toLowerCase() === player.name.toLowerCase()) {
         setPlayer((p) => {
           const next = { ...p };
           if (attrSpec.label === 'level') {
@@ -5112,35 +5426,30 @@ export default function App() {
           bridgeRef.current?.spawnBuffEffect(`Lv. ${Math.min(80, intVal)}`, '#facc15', 'level_up');
         }
       }
-      appendChat(
-        'sistema',
-        `[GM] /xset ${targetName} ${attrSpec.label} = ${intVal}${networkMode === 'online' ? ' (paquete enviado al server; requiere Status GM en SQL)' : ''}`,
-        '#facc15'
-      );
+      notifyGm(`[GM] /xset ${targetName} ${attrSpec.label} = ${intVal}`, 'success');
       return;
     }
-    if (
-      cmd === '/xgetitem' ||
-      cmd === '/getitem' ||
-      cmd === '/item' ||
-      cmd === '/give' ||
-      cmd.startsWith('/xgetitem ') ||
-      cmd.startsWith('/getitem ') ||
-      cmd.startsWith('/item ') ||
-      cmd.startsWith('/give ')
-    ) {
-      const tokens = text.trim().split(/\s+/).slice(1);
-      const type = Number(tokens[0]);
-      const typeId = Number(tokens[1]);
-      const count = tokens[2] !== undefined ? Math.max(1, Math.min(255, Math.floor(Number(tokens[2])))) : 1;
+    if (verb === '/xgetitem' || verb === '/getitem' || verb === '/item' || verb === '/makeitem') {
+      const type = Number(argTokens[0]);
+      const typeId = Number(argTokens[1]);
+      const count =
+        argTokens[2] !== undefined ? Math.max(1, Math.min(255, Math.floor(Number(argTokens[2])))) : 1;
       if (!Number.isFinite(type) || !Number.isFinite(typeId) || type <= 0 || typeId <= 0) {
-        appendChat('sistema', '[GM] Uso: /xgetitem <Type> <TypeID> [Cantidad] (Ej: /item 1 15 1)', '#fca5a5');
+        sfx.playError();
+        notifyGm('[GM] Uso: /xgetitem <Type> <TypeID> [Cantidad]', 'error');
         return;
       }
-      if (networkMode === 'online') {
-        shaiyaClient.sendGmXGetItem(type, typeId, count);
-      }
       const meta = resolveShaiyaItemMeta(type, typeId);
+      if (networkMode === 'online') {
+        const sent = shaiyaClient.sendGmXGetItem(type, typeId, count);
+        if (!sent) {
+          sfx.playError();
+          notifyGm('[GM] No se pudo enviar /xgetitem (espera a entrar al mapa).', 'error');
+          return;
+        }
+        notifyGm(`[GM] Solicitando ${meta.name} (${type}:${typeId}) x${count} al servidor...`, 'info');
+        return;
+      }
       const kind = resolveItemKindFromType(type);
       const newItem: InventoryItem = {
         id: `gm-${type}-${typeId}-${Date.now()}`,
@@ -5173,110 +5482,148 @@ export default function App() {
       }
       sfx.playPotion();
       setInventory((prev) => [...prev, newItem]);
-      appendChat('sistema', `[GM] Objeto creado: ${meta.name} (${type}:${typeId}) x${count}`, '#86efac');
+      notifyGm(`[GM] Objeto creado: ${meta.name} (${type}:${typeId}) x${count}`, 'success');
       return;
     }
-    if (
-      cmd === '/cmove' ||
-      cmd === '/move' ||
-      cmd === '/warp' ||
-      cmd.startsWith('/cmove ') ||
-      cmd.startsWith('/move ') ||
-      cmd.startsWith('/warp ')
-    ) {
-      const parts = cmd.split(/\s+/);
-      const mapNum = Number(parts[1]);
-      if (parts[1] !== undefined && !Number.isNaN(mapNum) && mapNum >= 0) {
-        const destX = parts[2] !== undefined ? Number(parts[2]) : undefined;
-        const destZ = parts[3] !== undefined ? Number(parts[3]) : undefined;
+    if (verb === '/cmove' || verb === '/move' || verb === '/tele' || verb === '/teleport') {
+      if (argTokens.length === 0) {
+        sfx.playError();
+        notifyGm(formatUiText(langRef.current, 'msg.cmdCmoveUsage'), 'error');
+        return;
+      }
+      const mapNum = Number(argTokens[0]);
+      if (Number.isInteger(mapNum) && mapNum >= 0) {
+        const destX = argTokens[1] !== undefined ? Number(argTokens[1]) : undefined;
+        const destZ = argTokens[2] !== undefined ? Number(argTokens[2]) : undefined;
         if (networkMode === 'online') {
-          if (Number.isFinite(destX) && Number.isFinite(destZ)) {
-            shaiyaClient.sendGmBMove(destX!, destZ!, mapNum);
-          } else {
-            shaiyaClient.sendGmCMove(mapNum);
+          const sent =
+            Number.isFinite(destX) && Number.isFinite(destZ)
+              ? shaiyaClient.sendGmBMove(destX!, destZ!, mapNum)
+              : shaiyaClient.sendGmCMove(mapNum);
+          if (!sent) {
+            sfx.playError();
+            notifyGm('[GM] No se pudo enviar /cmove (sesión no sincronizada en el mapa).', 'error');
+            return;
           }
+          notifyGm(`[GM] Teletransportando a Mapa ${mapNum}...`, 'info');
+          return;
         }
         handleTravelToMap(
           mapNum,
           Number.isFinite(destX) ? destX : undefined,
           Number.isFinite(destZ) ? destZ : undefined,
-          `Map ${mapNum}`,
-          { fromServer: true }
+          `Map ${mapNum}`
         );
+        return;
+      }
+      const targetPlayerName = argsRaw;
+      if (networkMode === 'online') {
+        const sent = shaiyaClient.sendGmCMoveByName(targetPlayerName);
+        if (!sent) {
+          sfx.playError();
+          notifyGm('[GM] Uso: /cmove <mapId> [x z] o /cmove <personaje>', 'error');
+          return;
+        }
+        notifyGm(`[GM] Moviendo hacia ${targetPlayerName}...`, 'info');
+        return;
+      }
+      const peer =
+        remotePlayers.find((rp) => rp.name.toLowerCase() === targetPlayerName.toLowerCase()) ??
+        allOnlinePlayers.find((ap) => ap.name.toLowerCase() === targetPlayerName.toLowerCase());
+      if (peer) {
+        handleJoinPlayer(peer);
       } else {
-        appendChat('sistema', formatUiText(langRef.current, 'msg.cmdCmoveUsage'), '#fca5a5');
+        sfx.playError();
+        notifyGm(formatUiText(langRef.current, 'msg.cmdCmoveUsage'), 'error');
       }
       return;
     }
-    if (cmd === '/bmove' || cmd === '/tp' || cmd.startsWith('/bmove ') || cmd.startsWith('/tp ')) {
-      const parts = cmd.split(/\s+/);
-      const bx = Number(parts[1]);
-      const bz = Number(parts[2]);
-      const bMap = parts[3] !== undefined ? Number(parts[3]) : undefined;
+    if (verb === '/bmove') {
+      const bx = Number(argTokens[0]);
+      const bz = Number(argTokens[1]);
+      const bMap = argTokens[2] !== undefined ? Number(argTokens[2]) : undefined;
       if (!Number.isFinite(bx) || !Number.isFinite(bz)) {
-        appendChat('sistema', '[GM] Uso: /bmove <x> <z> [mapId] (o /tp <x> <z> [mapId])', '#fca5a5');
+        sfx.playError();
+        notifyGm('[GM] Uso: /bmove <x> <z> [mapId]', 'error');
         return;
       }
       if (networkMode === 'online') {
-        shaiyaClient.sendGmBMove(bx, bz, Number.isFinite(bMap) ? bMap : undefined);
+        const sent = shaiyaClient.sendGmBMove(bx, bz, Number.isFinite(bMap) ? bMap : undefined);
+        if (!sent) {
+          sfx.playError();
+          notifyGm('[GM] No se pudo enviar /bmove (sesión no sincronizada en el mapa).', 'error');
+          return;
+        }
+        if (Number.isFinite(bMap) && bMap !== activeMapId) {
+          notifyGm(`[GM] Solicitando /bmove a Mapa ${bMap} (${bx}, ${bz})...`, 'info');
+        } else {
+          bridgeRef.current?.teleportTo(bx, bz);
+          notifyGm(`[GM] Teletransportado a X=${bx}, Z=${bz}.`, 'info');
+        }
+        return;
       }
       if (Number.isFinite(bMap) && bMap !== activeMapId) {
-        handleTravelToMap(bMap!, bx, bz, `Map ${bMap}`, { fromServer: true });
+        handleTravelToMap(bMap!, bx, bz, `Map ${bMap}`);
       } else {
         bridgeRef.current?.teleportTo(bx, bz);
-        appendChat('sistema', `[GM] Teletransportado a X=${bx}, Z=${bz}.`, '#c084fc');
+        notifyGm(`[GM] Teletransportado a X=${bx}, Z=${bz}.`, 'success');
       }
       return;
     }
-    if (
-      cmd === '/xcure' ||
-      cmd === '/cure' ||
-      cmd === '/heal' ||
-      cmd.startsWith('/xcure ') ||
-      cmd.startsWith('/cure ') ||
-      cmd.startsWith('/heal ')
-    ) {
-      const targetName = text.trim().replace(/^\/(?:x?cure|heal)\s*/i, '').trim();
+    if (verb === '/xcure' || verb === '/cure' || verb === '/heal') {
+      const targetName = argsRaw;
       if (networkMode === 'online') {
-        shaiyaClient.sendGmCure(targetName || player.name);
+        const sent = shaiyaClient.sendGmCure(targetName || player.name);
+        if (!sent) {
+          sfx.playError();
+          notifyGm('[GM] No se pudo enviar /xcure (sesión en mapa aún sincronizando).', 'error');
+          return;
+        }
       }
-      if (!targetName || isSelfTarget(targetName)) {
+      if (!targetName || targetName.toLowerCase() === player.name.toLowerCase()) {
         setPlayerDead(false);
         setPlayer((p) => ({ ...p, hp: p.maxHp, mp: p.maxMp, sp: p.maxSp }));
         sfx.playHeal();
         bridgeRef.current?.spawnHealEffect(player.maxHp, 'gm_cure');
         if (playerDead) pvpClient.sendRespawn();
         pvpClient.sendHeal(player.maxHp);
-        appendChat('sistema', '[GM] Curación total aplicada (HP/MP/SP al 100%).', '#4ade80');
+        notifyGm('[GM] Curación total aplicada (HP/MP/SP al 100%).', 'success');
       } else {
         const peer = remotePlayers.find((rp) => rp.name.toLowerCase() === targetName.toLowerCase());
         if (peer) {
           pvpClient.sendAllyHeal(peer.id, peer.maxHp);
         }
-        appendChat('sistema', `[GM] Curación enviada a ${targetName}.`, '#4ade80');
+        notifyGm(`[GM] Curación enviada a ${targetName}.`, 'success');
       }
       return;
     }
-    if (cmd === '/asummon' || cmd === '/summon' || cmd.startsWith('/asummon ') || cmd.startsWith('/summon ')) {
-      const targetName = text.trim().replace(/^\/a?summon\s*/i, '').trim();
+    if (verb === '/asummon' || verb === '/summon') {
+      const targetName = argsRaw;
       if (!targetName) {
-        appendChat('sistema', '[GM] Uso: /asummon <nombre>', '#fca5a5');
+        sfx.playError();
+        notifyGm('[GM] Uso: /asummon <nombre>', 'error');
         return;
       }
       if (networkMode === 'online') {
-        shaiyaClient.sendGmSummon(targetName);
+        const sent = shaiyaClient.sendGmSummon(targetName);
+        if (!sent) {
+          sfx.playError();
+          notifyGm('[GM] No se pudo enviar /asummon (sesión en mapa aún sincronizando).', 'error');
+          return;
+        }
+      } else if (pvpClient.isConnected()) {
+        pvpClient.sendGmSummon(
+          targetName,
+          activeMapId,
+          liveWorldPosRef.current.x,
+          liveWorldPosRef.current.z
+        );
       }
-      pvpClient.sendGmSummon(
-        targetName,
-        activeMapId,
-        liveWorldPosRef.current.x,
-        liveWorldPosRef.current.z
-      );
-      appendChat('sistema', `[GM] Invocando a ${targetName} a tu posición (M${activeMapId}).`, '#c084fc');
+      notifyGm(`[GM] Invocando a ${targetName} a tu posición (M${activeMapId}).`, 'info');
       return;
     }
-    if (cmd === '/xcall' || cmd.startsWith('/xcall ')) {
-      const arg = cmd.split(/\s+/)[1] || '';
+    if (verb === '/xcall') {
+      const arg = (argTokens[0] || '').toLowerCase();
       const fIdx: 0 | 1 | null =
         arg === '1' || arg === '0' || arg === 'luz' || arg === 'light'
           ? 0
@@ -5284,38 +5631,37 @@ export default function App() {
             ? 1
             : null;
       if (fIdx === null) {
-        appendChat('sistema', '[GM] Uso: /xcall <1|2> (1=Luz, 2=Furia)', '#fca5a5');
+        sfx.playError();
+        notifyGm('[GM] Uso: /xcall <1|2> (1=Luz, 2=Furia)', 'error');
         return;
       }
       if (networkMode === 'online') {
-        shaiyaClient.sendGmXCall(fIdx);
+        const sent = shaiyaClient.sendGmXCall(fIdx);
+        if (!sent) {
+          sfx.playError();
+          notifyGm('[GM] No se pudo enviar /xcall (sesión en mapa aún sincronizando).', 'error');
+          return;
+        }
+      } else if (pvpClient.isConnected()) {
+        pvpClient.sendGmFactionCall(
+          fIdx === 0 ? 'luz' : 'furia',
+          activeMapId,
+          liveWorldPosRef.current.x,
+          liveWorldPosRef.current.z
+        );
       }
-      pvpClient.sendGmFactionCall(
-        fIdx === 0 ? 'luz' : 'furia',
-        activeMapId,
-        liveWorldPosRef.current.x,
-        liveWorldPosRef.current.z
-      );
-      appendChat(
-        'sistema',
+      notifyGm(
         `[GM] Llamado masivo a facción ${fIdx === 0 ? 'Alianza de la Luz' : 'Unión de la Furia'}.`,
-        '#c084fc'
+        'info'
       );
       return;
     }
-    if (
-      cmd === '/notice' ||
-      cmd === '/gmnotice' ||
-      cmd === '/nt' ||
-      cmd.startsWith('/notice ') ||
-      cmd.startsWith('/gmnotice ') ||
-      cmd.startsWith('/nt ')
-    ) {
-      const isGlobal = cmd.startsWith('/notice') || cmd.startsWith('/nt');
-      const bodyRaw = text.trim().replace(/^\/(?:gm)?(?:notice|nt)\s*/i, '').trim();
+    if (verb === '/notice' || verb === '/gmnotice') {
+      const isGlobal = verb === '/notice';
+      const bodyRaw = argsRaw;
       let durationCode = 0;
       let msgBody = bodyRaw;
-      if (isGlobal) {
+      if (isGlobal && bodyRaw) {
         const firstSpace = bodyRaw.indexOf(' ');
         if (firstSpace > 0 && /^\d+$/.test(bodyRaw.slice(0, firstSpace))) {
           durationCode = Number(bodyRaw.slice(0, firstSpace));
@@ -5323,43 +5669,47 @@ export default function App() {
         }
       }
       if (!msgBody) {
-        appendChat('sistema', '[GM] Uso: /notice <mensaje> o /nt <mensaje>', '#fca5a5');
+        sfx.playError();
+        notifyGm('[GM] Uso: /notice <mensaje> o /gmnotice <mensaje>', 'error');
         return;
       }
       if (networkMode === 'online') {
-        shaiyaClient.sendGmNotice(msgBody, isGlobal, durationCode);
+        const sent = shaiyaClient.sendGmNotice(msgBody, isGlobal, durationCode);
+        if (!sent) {
+          sfx.playError();
+          notifyGm('[GM] No se pudo enviar el anuncio (sesión en mapa aún sincronizando).', 'error');
+          return;
+        }
+      } else if (pvpClient.isConnected()) {
+        pvpClient.sendGmNotice(msgBody, isGlobal);
       }
-      pvpClient.sendGmNotice(msgBody, isGlobal);
       sfx.playSpellCast();
-      appendChat('sistema', `[${isGlobal ? 'ANUNCIO GM' : 'GM'}] ${msgBody}`, '#facc15');
+      notifyGm(`[${isGlobal ? 'ANUNCIO GM' : 'GM'}] ${msgBody}`, 'info');
       return;
     }
-    if (cmd === '/pvpon' || cmd === '/pvpoff') {
-      const enabled = cmd === '/pvpon';
+    if (verb === '/pvpon' || verb === '/pvpoff') {
+      const enabled = verb === '/pvpon';
       if (networkMode === 'online') {
-        shaiyaClient.sendGmPvpToggle(enabled);
+        const sent = shaiyaClient.sendGmPvpToggle(enabled);
+        if (!sent) {
+          sfx.playError();
+          notifyGm('[GM] No se pudo enviar el cambio PvP (sesión en mapa aún sincronizando).', 'error');
+          return;
+        }
       }
-      appendChat('sistema', `[GM] Modo PvP ${enabled ? 'ACTIVADO' : 'DESACTIVADO'}.`, '#fde047');
+      notifyGm(`[GM] Modo PvP ${enabled ? 'ACTIVADO' : 'DESACTIVADO'}.`, 'warn');
       return;
     }
     if (
-      cmd === '/watch' ||
-      cmd === '/cwatch' ||
-      cmd === '/kick' ||
-      cmd === '/xbancan' ||
-      cmd === '/akick' ||
-      cmd === '/abancan' ||
-      cmd === '/quiry' ||
-      cmd.startsWith('/watch ') ||
-      cmd.startsWith('/cwatch ') ||
-      cmd.startsWith('/kick ') ||
-      cmd.startsWith('/xbancan ') ||
-      cmd.startsWith('/akick ') ||
-      cmd.startsWith('/abancan ') ||
-      cmd.startsWith('/quiry ')
+      verb === '/watch' ||
+      verb === '/cwatch' ||
+      verb === '/kick' ||
+      verb === '/xbancan' ||
+      verb === '/akick' ||
+      verb === '/abancan' ||
+      verb === '/quiry'
     ) {
-      const parts = text.trim().split(/\s+/);
-      const opKey = parts[0].slice(1).toLowerCase() as
+      const opKey = verb.slice(1) as
         | 'watch'
         | 'cwatch'
         | 'kick'
@@ -5367,51 +5717,62 @@ export default function App() {
         | 'akick'
         | 'abancan'
         | 'quiry';
-      const targetName = parts.slice(1).join(' ').trim();
+      const targetName = argsRaw;
       if (!targetName) {
-        appendChat('sistema', `[GM] Uso: /${opKey} <personaje>`, '#fca5a5');
+        sfx.playError();
+        notifyGm(`[GM] Uso: /${opKey} <personaje>`, 'error');
         return;
       }
       if (networkMode === 'online') {
-        shaiyaClient.sendGmNamedCommand(opKey, targetName);
-      }
-      if (opKey === 'kick' || opKey === 'akick') {
+        const sent = shaiyaClient.sendGmNamedCommand(opKey, targetName);
+        if (!sent) {
+          sfx.playError();
+          notifyGm(`[GM] No se pudo enviar /${opKey} (sesión en mapa aún sincronizando).`, 'error');
+          return;
+        }
+      } else if ((opKey === 'kick' || opKey === 'akick') && pvpClient.isConnected()) {
         pvpClient.sendGmKick(targetName);
       }
-      appendChat('sistema', `[GM] Comando /${opKey} ejecutado sobre ${targetName}.`, '#fde047');
+      notifyGm(`[GM] Comando /${opKey} ejecutado sobre ${targetName}.`, 'warn');
       return;
     }
-    if (cmd === '/xban' || cmd === '/aban' || cmd.startsWith('/xban ') || cmd.startsWith('/aban ')) {
-      const parts = text.trim().split(/\s+/);
-      const kind = parts[0].slice(1).toLowerCase() as 'xban' | 'aban';
-      const dur = Number(parts[1]);
-      const targetName = parts.slice(2).join(' ').trim();
+    if (verb === '/xban' || verb === '/aban') {
+      const kind = verb.slice(1) as 'xban' | 'aban';
+      const dur = Number(argTokens[0]);
+      const targetName = argTokens.slice(1).join(' ').trim();
       if (!Number.isFinite(dur) || !targetName) {
-        appendChat('sistema', `[GM] Uso: /${kind} <dias> <personaje>`, '#fca5a5');
+        sfx.playError();
+        notifyGm(`[GM] Uso: /${kind} <dias> <personaje>`, 'error');
         return;
       }
       if (networkMode === 'online') {
-        shaiyaClient.sendGmBan(kind, dur, targetName);
+        const sent = shaiyaClient.sendGmBan(kind, dur, targetName);
+        if (!sent) {
+          sfx.playError();
+          notifyGm(`[GM] No se pudo enviar /${kind} (sesión en mapa aún sincronizando).`, 'error');
+          return;
+        }
+      } else if (pvpClient.isConnected()) {
+        pvpClient.sendGmKick(targetName);
       }
-      pvpClient.sendGmKick(targetName);
-      appendChat('sistema', `[GM] Sanción /${kind} (${dur}) aplicada a ${targetName}.`, '#fca5a5');
+      notifyGm(`[GM] Sanción /${kind} (${dur}) aplicada a ${targetName}.`, 'warn');
       return;
     }
-    if (cmd.startsWith('/alianza ') || cmd.startsWith('/alliance ') || cmd.startsWith('/grupo ') || cmd.startsWith('/party ')) {
-      const isAlliance = cmd.startsWith('/alianza ') || cmd.startsWith('/alliance ');
-      const targetName = text.trim().replace(/^\/(alianza|alliance|grupo|party)\s+/i, '').trim();
+    if (verb === '/alianza' || verb === '/alliance' || verb === '/grupo' || verb === '/party') {
+      const isAlliance = verb === '/alianza' || verb === '/alliance';
+      const targetName = argsRaw;
       const targetPeer =
         remotePlayers.find((rp) => rp.name.toLowerCase() === targetName.toLowerCase()) ??
         allOnlinePlayers.find((ap) => ap.name.toLowerCase() === targetName.toLowerCase());
       if (!targetPeer && (!targetName || networkMode !== 'online')) {
-        appendChat(
-          'sistema',
+        sfx.playError();
+        notifyGm(
           L(
-            `Jugador "${targetName}" no encontrado en línea.`,
-            `Player "${targetName}" not found online.`,
-            `Jucătorul "${targetName}" nu este conectat.`
+            `Jugador "${targetName || ''}" no encontrado en línea.`,
+            `Player "${targetName || ''}" not found online.`,
+            `Jucătorul "${targetName || ''}" nu este conectat.`
           ),
-          '#fca5a5'
+          'error'
         );
         return;
       }
@@ -5421,17 +5782,13 @@ export default function App() {
       );
       return;
     }
-    if (cmd.startsWith('/w ') || cmd.startsWith('/susurro ')) {
-      const rest = text.trim().replace(/^\/(w|susurro)\s+/i, '');
-      const spIdx = rest.indexOf(' ');
-      const targetName = spIdx > 0 ? rest.slice(0, spIdx).trim() : '';
-      const msgBody = spIdx > 0 ? rest.slice(spIdx + 1).trim() : '';
+    if (verb === '/w' || verb === '/whisper' || verb === '/susurro') {
+      const spIdx = argsRaw.indexOf(' ');
+      const targetName = spIdx > 0 ? argsRaw.slice(0, spIdx).trim() : '';
+      const msgBody = spIdx > 0 ? argsRaw.slice(spIdx + 1).trim() : '';
       if (!targetName || !msgBody) {
-        appendChat(
-          'sistema',
-          '/w <Player> <msg>',
-          '#fca5a5'
-        );
+        sfx.playError();
+        notifyGm('Uso: /w <Jugador> <mensaje>', 'warn');
         return;
       }
       const targetPeer =
@@ -5443,29 +5800,91 @@ export default function App() {
       );
       return;
     }
-    if (cmd.startsWith('/u ') || cmd.startsWith('/z ')) {
-      const isUnion = cmd.startsWith('/u ');
-      const msgBody = text.trim().slice(3).trim();
-      if (!msgBody) return;
-      if (networkMode === 'online') {
-        shaiyaClient.sendChat(isUnion ? 'alianza' : 'zona', msgBody);
+    if (verb === '/r' || verb === '/reply') {
+      if (!argsRaw) {
+        sfx.playError();
+        notifyGm('Uso: /r <mensaje>', 'warn');
+        return;
       }
-      appendChat(isUnion ? 'grupo' : 'sistema', msgBody, isUnion ? '#c4b5fd' : '#fde047', player.name);
+      const replyTarget = selectedRemotePlayer
+        ? { id: selectedRemotePlayer.id, name: selectedRemotePlayer.name }
+        : lastWhisperTarget;
+      if (!replyTarget) {
+        sfx.playError();
+        notifyGm('No hay jugador seleccionado ni susurro reciente para responder.', 'warn');
+        return;
+      }
+      dispatchWhisper(replyTarget, argsRaw);
       return;
     }
-    if (cmd.startsWith('/')) {
-      appendChat(
-        'sistema',
-        `[GM] Comando "${text.trim().split(/\s+/)[0]}" no reconocido. Escribe /gmhelp para ver los comandos disponibles.`,
-        '#fca5a5'
-      );
+    if (verb === '/u' || verb === '/z') {
+      const isUnion = verb === '/u';
+      if (!argsRaw) return;
+      if (networkMode === 'online') {
+        shaiyaClient.sendChat(isUnion ? 'alianza' : 'zona', argsRaw);
+      }
+      appendChat(isUnion ? 'grupo' : 'sistema', argsRaw, isUnion ? '#c4b5fd' : '#fde047', player.name);
       return;
     }
+
+    if (channel === 'susurro') {
+      let whisperTarget: { id?: string; name: string } | null = null;
+      let whisperText = rawTrim;
+      if (rawTrim.startsWith('@')) {
+        const sp = rawTrim.indexOf(' ');
+        const tName = (sp > 1 ? rawTrim.slice(1, sp) : '').trim();
+        const tBody = (sp > 1 ? rawTrim.slice(sp + 1) : '').trim();
+        if (!tName || !tBody) {
+          sfx.playError();
+          notifyGm('Uso en Susurro: @Nombre mensaje (o /w Nombre mensaje)', 'warn');
+          return;
+        }
+        const matched =
+          remotePlayers.find((rp) => rp.name.toLowerCase() === tName.toLowerCase()) ??
+          allOnlinePlayers.find((ap) => ap.name.toLowerCase() === tName.toLowerCase());
+        whisperTarget = matched ? { id: matched.id, name: matched.name } : { name: tName };
+        whisperText = tBody;
+      } else if (selectedRemotePlayer) {
+        whisperTarget = { id: selectedRemotePlayer.id, name: selectedRemotePlayer.name };
+      } else if (lastWhisperTarget) {
+        whisperTarget = lastWhisperTarget;
+      } else if (firstWsIdx > 0) {
+        const firstToken = rawTrim.slice(0, firstWsIdx).toLowerCase();
+        const matched =
+          remotePlayers.find((rp) => rp.name.toLowerCase() === firstToken) ??
+          allOnlinePlayers.find((ap) => ap.name.toLowerCase() === firstToken);
+        if (matched) {
+          whisperTarget = { id: matched.id, name: matched.name };
+          whisperText = rawTrim.slice(firstWsIdx + 1).trim();
+        }
+      }
+      if (!whisperTarget || !whisperText) {
+        sfx.playError();
+        notifyGm(
+          L(
+            'Para susurrar, selecciona un jugador, usa @Nombre mensaje o /w Nombre mensaje.',
+            'To whisper, select a player, use @Name message or /w Name message.',
+            'Pentru șoaptă, selectează un jucător sau folosește @Nume mesaj.'
+          ),
+          'warn'
+        );
+        return;
+      }
+      dispatchWhisper(whisperTarget, whisperText);
+      return;
+    }
+
+    if (rawTrim.startsWith('/') && !cmd.startsWith('//')) {
+      sfx.playError();
+      notifyGm(`Comando no reconocido: ${verb}. Usa /gm para ver comandos GM.`, 'warn');
+      return;
+    }
+
     const colorMap: Record<Exclude<ChatChannel, 'todo'>, string> = {
       normal: '#f8fafc',
       grupo: '#6ee7b7',
       gremio: '#93c5fd',
-      sistema: '#f2c94c',
+      susurro: '#f472b6',
     };
     if (networkMode === 'online') {
       shaiyaClient.sendChat(
@@ -5523,9 +5942,7 @@ export default function App() {
           return { ...p, hp: nextHp };
         });
       } else if (ev.type === 'kill') {
-        const isOnline = shaiyaClient.online;
-        const baseExp = ev.expGain ?? 420;
-        const expGain = isOnline ? baseExp : Math.max(35000, baseExp * 60, Math.round(player.maxExp * 0.85));
+        const expGain = ev.expGain ?? 420;
         const goldGain = ev.goldGain ?? Math.max(12, Math.round(expGain * 0.14));
         if (partyMemberCountRef.current > 1) {
           pvpClient.sendPartyKillShare(locMob || ev.mobName || 'Monstruo', expGain);
@@ -5592,9 +6009,18 @@ export default function App() {
     [L, appendChat, playerFaction]
   );
 
-  const hpPotQty = inventory.find((i) => i.id === 'inv_hp_pot')?.qty ?? 0;
-  const mpPotQty = inventory.find((i) => i.id === 'inv_mp_pot')?.qty ?? 0;
-  const spPotQty = inventory.find((i) => i.id === 'inv_sp_pot')?.qty ?? 0;
+  const hpPotQty = inventory.reduce(
+    (sum, i) => (i.id === 'inv_hp_pot' || i.kind === 'potion_hp' ? sum + Math.max(0, i.qty) : sum),
+    0
+  );
+  const mpPotQty = inventory.reduce(
+    (sum, i) => (i.id === 'inv_mp_pot' || i.kind === 'potion_mp' ? sum + Math.max(0, i.qty) : sum),
+    0
+  );
+  const spPotQty = inventory.reduce(
+    (sum, i) => (i.id === 'inv_sp_pot' || i.kind === 'potion_sp' ? sum + Math.max(0, i.qty) : sum),
+    0
+  );
   const equippedMountItem = inventory.find(
     (i) => i.kind === 'mount' && i.mountId && i.mountId === liveAppearance.mountId
   );
@@ -5668,7 +6094,7 @@ export default function App() {
         onPlayerMove={(x, y, z, yaw, anim, force) => {
           liveWorldPosRef.current = { x, y, z, yaw, mapId: activeMapId };
           if (networkMode === 'online') {
-            shaiyaClient.sendMove(x, y, z, yaw, activeMapId);
+            shaiyaClient.sendMove(x, y, z, yaw, activeMapId, anim === 'IDLE' ? 0 : 1);
           }
           pvpClient.sendMove(
             activeMapId,
@@ -5904,6 +6330,7 @@ export default function App() {
           externalError={startupExternalError}
           onLoginSubmit={async (username, password, _remember, endpoint: ShaiyaEndpointConfig) => {
             setStartupExternalError(null);
+            onlineSessionActiveRef.current = true;
             const session = await shaiyaClient.connectAndLogin(username, password, endpoint);
             networkModeRef.current = 'online';
             setNetworkMode('online');
@@ -5915,6 +6342,8 @@ export default function App() {
           }}
           onOfflineLogin={(username) => {
             setStartupExternalError(null);
+            onlineSessionActiveRef.current = false;
+            void shaiyaClient.disconnect();
             const localAcc = loadStoredAccount();
             networkModeRef.current = 'local';
             setNetworkMode('local');
@@ -5926,7 +6355,7 @@ export default function App() {
           }}
           onSelectFaction={async (faction) => {
             setStartupExternalError(null);
-            if (networkMode === 'online') {
+            if (networkModeRef.current === 'online') {
               await shaiyaClient.selectFaction(faction);
             }
             setChosenFaction(faction);
@@ -5952,7 +6381,7 @@ export default function App() {
             while (usedSlots.has(freeSlot) && freeSlot < 5) freeSlot++;
             if (freeSlot >= 5) freeSlot = characters.length % 5;
 
-            if (networkMode === 'online') {
+            if (networkModeRef.current === 'online') {
               const serverCreated = await shaiyaClient.createCharacter(
                 freeSlot,
                 name,
@@ -5995,7 +6424,7 @@ export default function App() {
           }}
           onDeleteCharacter={async (charId) => {
             const target = characters.find((c) => c.id === charId);
-            if (networkMode === 'online') {
+            if (networkModeRef.current === 'online') {
               await shaiyaClient.deleteCharacter(charId, target?.serverCharId);
             }
             setCharacters((prev) => {
@@ -6011,6 +6440,7 @@ export default function App() {
             setStage('faction');
           }}
           onBackToLogin={() => {
+            onlineSessionActiveRef.current = false;
             void shaiyaClient.disconnect();
             networkModeRef.current = 'local';
             setNetworkMode('local');
@@ -6025,7 +6455,17 @@ export default function App() {
               applyCharacterToPlayer(activeSavedChar);
               const isOnlineSession = networkModeRef.current === 'online' || shaiyaClient.hasActiveSession;
               if (isOnlineSession) {
+                if (!activeSavedChar.serverCharId) {
+                  throw new Error(
+                    L(
+                      'El personaje seleccionado no pertenece al servidor. Inicia sesión nuevamente.',
+                      'Selected character does not belong to the server. Please log in again.',
+                      'Personajul selectat nu aparține serverului. Autentifică-te din nou.'
+                    )
+                  );
+                }
                 await shaiyaClient.enterWorld(activeSavedChar.id, activeSavedChar.serverCharId);
+                onlineSessionActiveRef.current = true;
                 networkModeRef.current = 'online';
                 setNetworkMode('online');
               }
@@ -6523,18 +6963,40 @@ export default function App() {
                                           </button>
                                         </>
                                       )}
-                                      {!activeDuel && !rp.dead && (
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            sfx.playUiClick();
-                                            dispatchDuelInvite(rp);
-                                          }}
-                                          className="text-[9.5px] px-1.5 py-0.5 rounded bg-[#3b290c] border border-[#ca8a04] text-[#fef08a] hover:bg-[#4e3610]"
-                                        >
-                                          ⚔ {t('world.playersDuelBtn')}
-                                        </button>
-                                      )}
+                                      {!activeDuel &&
+                                        !rp.dead &&
+                                        (pendingOutgoingDuelTarget?.targetId === rp.id ? (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              sfx.playUiClick();
+                                              const wsPeer = findWsPeerForTarget(rp);
+                                              if (wsPeer) pvpClient.sendDuelCancel(wsPeer.id);
+                                              if (networkMode === 'online') {
+                                                shaiyaClient.endDuel();
+                                              }
+                                              setPendingOutgoingDuelTarget(null);
+                                            }}
+                                            className="text-[9.5px] px-1.5 py-0.5 rounded bg-[#4c1414] border border-[#b91c1c] text-[#fecaca] hover:bg-[#6b1a1a]"
+                                          >
+                                            {t('world.cancelInviteBtn')}
+                                          </button>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              sfx.playUiClick();
+                                              setSelectedMobId(null);
+                                              setSelectedRemotePlayerId(rp.id);
+                                              if (dispatchDuelInvite(rp)) {
+                                                setPlayersPanelOpen(false);
+                                              }
+                                            }}
+                                            className="text-[9.5px] px-1.5 py-0.5 rounded bg-[#3b290c] border border-[#ca8a04] text-[#fef08a] hover:bg-[#4e3610]"
+                                          >
+                                            ⚔ {t('world.playersDuelBtn')}
+                                          </button>
+                                        ))}
                                       {(isEnemy || arenaPvpHere) && !inParty && !rp.dead && (
                                         <button
                                           type="button"
@@ -6685,6 +7147,25 @@ export default function App() {
               />
             )}
 
+            {/* HUD Status / Command / Duel Feedback Toast */}
+            {hudToast && (
+              <div className="flex justify-center px-2">
+                <div
+                  className={`pointer-events-auto max-w-[min(460px,92vw)] rounded px-3 py-1 border text-[11px] font-semibold shadow-lg text-center ${
+                    hudToast.tone === 'error'
+                      ? 'bg-[#2a0b0b]/95 border-[#ef4444] text-[#fecaca]'
+                      : hudToast.tone === 'warn'
+                        ? 'bg-[#2b1f09]/95 border-[#f59e0b] text-[#fde68a]'
+                        : hudToast.tone === 'success'
+                          ? 'bg-[#0e2919]/95 border-[#22c55e] text-[#bbf7d0]'
+                          : 'bg-[#17130d]/95 border-[#c69d49] text-[#fef08a]'
+                  }`}
+                >
+                  {hudToast.text}
+                </div>
+              </div>
+            )}
+
             {/* Selected Remote Player Target Frame & Active Duel Banner */}
             {(selectedRemotePlayer || activeDuel || duelResult) && (
               <div className="flex flex-col items-center gap-1.5 px-2 pt-0.5">
@@ -6725,6 +7206,8 @@ export default function App() {
                         if (activeDuel.duelId.startsWith('srv-') && networkMode === 'online') {
                           shaiyaClient.endDuel();
                           setActiveDuel(null);
+                          setSelectedRemotePlayerId(null);
+                          setWhisperOpen(false);
                         } else {
                           pvpClient.sendDuelForfeit();
                         }
@@ -6744,7 +7227,7 @@ export default function App() {
                   </div>
                 )}
 
-                {selectedRemotePlayer && (
+                {selectedRemotePlayer && !activeDuel && (
                   <div className="pointer-events-auto shaiya-panel rounded px-2.5 py-1.5 border border-[#7b6538] bg-[#13100c]/95 flex flex-col gap-1.5 shadow-lg max-w-[96vw]">
                     <div className="flex flex-wrap items-center gap-2">
                       <div className="flex flex-col min-w-[140px]">
@@ -7000,6 +7483,7 @@ export default function App() {
                       setChatOpen(false);
                     }}
                     onSendMessage={handleSendChat}
+                    whisperTargetName={selectedRemotePlayer?.name ?? lastWhisperTarget?.name ?? null}
                     autoMoveMode={autoMoveMode}
                     onToggleAutoMove={(mode) => {
                       sfx.playUiClick();
@@ -7031,17 +7515,21 @@ export default function App() {
               <div className="ml-auto shrink-0 self-end flex flex-col items-end gap-1 hud-landscape-order-3">
                 {/* Separate Draggable Quick Potions Bar + 4-Slot Equipment Swap Bar directly above Mount */}
                 <div className="flex flex-wrap items-center justify-end gap-1">
-                  <ElementSwapBar
-                    inventory={inventory}
-                    customGlbCostumes={customGlbCostumes}
-                    activeCustomGlbId={liveAppearance.customGlbCostume?.id ?? null}
-                    quickSlots={quickSwapSlots}
-                    onSwapSlot={handleSwapQuickItem}
-                    onAssignSlot={handleAssignSwapSlot}
-                    onUploadGlbForSlot={handleUploadGlbForSwapSlot}
-                    onSyncPatchMobile={() => handleSyncPatchMobile(false)}
-                    patchSyncBusy={patchSyncBusy}
-                  />
+                  {swapBarLayout.x === null && swapBarLayout.y === null && (
+                    <ElementSwapBar
+                      inventory={inventory}
+                      customGlbCostumes={customGlbCostumes}
+                      activeCustomGlbId={liveAppearance.customGlbCostume?.id ?? null}
+                      quickSlots={quickSwapSlots}
+                      layout={swapBarLayout}
+                      onChangeLayout={setSwapBarLayout}
+                      onSwapSlot={handleSwapQuickItem}
+                      onAssignSlot={handleAssignSwapSlot}
+                      onUploadGlbForSlot={handleUploadGlbForSwapSlot}
+                      onSyncPatchMobile={() => handleSyncPatchMobile(false)}
+                      patchSyncBusy={patchSyncBusy}
+                    />
+                  )}
                   {potionsLayout.x === null && potionsLayout.y === null && (
                     <QuickPotionsBar
                       hpQty={hpPotQty}
@@ -7053,6 +7541,22 @@ export default function App() {
                     />
                   )}
                 </div>
+
+                {swapBarLayout.x !== null && swapBarLayout.y !== null && (
+                  <ElementSwapBar
+                    inventory={inventory}
+                    customGlbCostumes={customGlbCostumes}
+                    activeCustomGlbId={liveAppearance.customGlbCostume?.id ?? null}
+                    quickSlots={quickSwapSlots}
+                    layout={swapBarLayout}
+                    onChangeLayout={setSwapBarLayout}
+                    onSwapSlot={handleSwapQuickItem}
+                    onAssignSlot={handleAssignSwapSlot}
+                    onUploadGlbForSlot={handleUploadGlbForSwapSlot}
+                    onSyncPatchMobile={() => handleSyncPatchMobile(false)}
+                    patchSyncBusy={patchSyncBusy}
+                  />
+                )}
 
                 {potionsLayout.x !== null && potionsLayout.y !== null && (
                   <QuickPotionsBar
@@ -7105,6 +7609,8 @@ export default function App() {
           zOrder={zOrder}
           player={player}
           appearance={liveAppearance}
+          networkMode={networkMode}
+          activeMapId={activeMapId}
           skills={skills}
           hotbarSlots={hotbarSlots}
           mallItems={MALL_ITEMS}
@@ -7330,6 +7836,8 @@ export default function App() {
                     pvpClient.sendPartyResponse(incomingPartyInvite.inviteId, true);
                   }
                   setIncomingPartyInvite(null);
+                  setSelectedRemotePlayerId(null);
+                  setWhisperOpen(false);
                 }}
                 className={`flex-1 min-h-[40px] rounded border font-bold text-xs tracking-wide ${
                   incomingPartyInvite.isAlliance
@@ -7395,29 +7903,8 @@ export default function App() {
                   sfx.playSpellCast();
                   if (incomingDuelInvite.duelId.startsWith('srv-')) {
                     shaiyaClient.respondDuelInvite(true);
-                    const mySrvId = myServerPlayerId ?? `srv-${player.name}`;
                     setSelectedMobId(null);
                     setSelectedRemotePlayerId(incomingDuelInvite.fromId);
-                    setActiveDuel({
-                      duelId: incomingDuelInvite.duelId,
-                      p1Id: incomingDuelInvite.fromId,
-                      p1Name: incomingDuelInvite.fromName,
-                      p1Faction: incomingDuelInvite.fromFaction,
-                      p2Id: mySrvId,
-                      p2Name: player.name,
-                      p2Faction: playerFaction,
-                      mapId: activeMapId,
-                      status: 'active',
-                      secondsLeft: 0,
-                    });
-                    appendChat(
-                      'sistema',
-                      formatUiText(langRef.current, 'msg.duelStarted', {
-                        p1: incomingDuelInvite.fromName,
-                        p2: player.name,
-                      }),
-                      '#f87171'
-                    );
                   } else {
                     pvpClient.sendDuelResponse(incomingDuelInvite.duelId, true);
                   }
@@ -7425,7 +7912,7 @@ export default function App() {
                 }}
                 className="flex-1 min-h-[40px] rounded shaiya-btn font-bold text-xs tracking-wide"
               >
-                {t('world.duelAcceptBtn')} (5s)
+                {t('world.duelAcceptBtn')} (10s)
               </button>
               <button
                 type="button"

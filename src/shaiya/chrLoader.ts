@@ -1016,126 +1016,444 @@ function evaluateModelIdleWorld(model: ChrModelData): Float32Array {
   return out;
 }
 
+interface ClassifiedBindSkeleton {
+  spine: number[];
+  armR: number[];
+  armL: number[];
+  legR: number[];
+  legL: number[];
+  structural: Set<number>;
+  bindMats: Float32Array;
+  refInvBind: Float32Array;
+  pos: [number, number, number][];
+  headY: number;
+  footY: number;
+  pelvisY: number;
+}
+
+const classifiedSkeletonCache = new WeakMap<ChrModelData, ClassifiedBindSkeleton>();
+
+function invertMat4Col(
+  m: Float32Array,
+  oOff: number,
+  out: Float32Array,
+  outOff: number
+): boolean {
+  const m00 = m[oOff], m10 = m[oOff + 1], m20 = m[oOff + 2], m30 = m[oOff + 3];
+  const m01 = m[oOff + 4], m11 = m[oOff + 5], m21 = m[oOff + 6], m31 = m[oOff + 7];
+  const m02 = m[oOff + 8], m12 = m[oOff + 9], m22 = m[oOff + 10], m32 = m[oOff + 11];
+  const m03 = m[oOff + 12], m13 = m[oOff + 13], m23 = m[oOff + 14], m33 = m[oOff + 15];
+
+  const b00 = m00 * m11 - m10 * m01;
+  const b01 = m00 * m21 - m20 * m01;
+  const b02 = m00 * m31 - m30 * m01;
+  const b03 = m10 * m21 - m20 * m11;
+  const b04 = m10 * m31 - m30 * m11;
+  const b05 = m20 * m31 - m30 * m21;
+  const b06 = m02 * m13 - m12 * m03;
+  const b07 = m02 * m23 - m22 * m03;
+  const b08 = m02 * m33 - m32 * m03;
+  const b09 = m12 * m23 - m22 * m13;
+  const b10 = m12 * m33 - m32 * m13;
+  const b11 = m22 * m33 - m32 * m23;
+
+  let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+  if (Math.abs(det) < 1e-10 || !Number.isFinite(det)) {
+    out.fill(0, outOff, outOff + 16);
+    out[outOff] = 1;
+    out[outOff + 5] = 1;
+    out[outOff + 10] = 1;
+    out[outOff + 15] = 1;
+    return false;
+  }
+  det = 1.0 / det;
+  out[outOff] = (m11 * b11 - m21 * b10 + m31 * b09) * det;
+  out[outOff + 1] = (m20 * b10 - m10 * b11 - m30 * b09) * det;
+  out[outOff + 2] = (m13 * b05 - m23 * b04 + m33 * b03) * det;
+  out[outOff + 3] = (m22 * b04 - m12 * b05 - m32 * b03) * det;
+  out[outOff + 4] = (m21 * b08 - m01 * b11 - m31 * b07) * det;
+  out[outOff + 5] = (m00 * b11 - m20 * b08 + m30 * b07) * det;
+  out[outOff + 6] = (m23 * b02 - m03 * b05 - m33 * b01) * det;
+  out[outOff + 7] = (m02 * b05 - m22 * b02 + m32 * b01) * det;
+  out[outOff + 8] = (m01 * b10 - m11 * b08 + m31 * b06) * det;
+  out[outOff + 9] = (m10 * b08 - m00 * b10 - m30 * b06) * det;
+  out[outOff + 10] = (m03 * b04 - m13 * b02 + m33 * b00) * det;
+  out[outOff + 11] = (m12 * b02 - m02 * b04 - m32 * b00) * det;
+  out[outOff + 12] = (m11 * b07 - m01 * b09 - m21 * b06) * det;
+  out[outOff + 13] = (m00 * b09 - m10 * b07 + m20 * b06) * det;
+  out[outOff + 14] = (m13 * b01 - m03 * b03 - m23 * b00) * det;
+  out[outOff + 15] = (m02 * b03 - m12 * b01 + m22 * b00) * det;
+  return true;
+}
+
+function getBoneAncestors(parent: Int32Array, start: number, limit: number): number[] {
+  const res: number[] = [];
+  let cur = start;
+  const seen = new Set<number>();
+  while (cur >= 0 && cur < limit && !seen.has(cur)) {
+    seen.add(cur);
+    res.push(cur);
+    cur = parent[cur];
+  }
+  return res;
+}
+
+function getReferenceInvBind(model: ChrModelData): Float32Array {
+  const refPart =
+    model.parts.find((p) => p.boneCount === model.boneCount) ??
+    model.parts[0];
+  if (refPart && refPart.boneCount >= model.boneCount) {
+    return refPart.invBind.subarray(0, model.boneCount * 16);
+  }
+  const idleW = evaluateModelIdleWorld(model);
+  const out = new Float32Array(model.boneCount * 16);
+  for (let b = 0; b < model.boneCount; b++) {
+    invertMat4Col(idleW, b * 16, out, b * 16);
+  }
+  return out;
+}
+
+function classifyModelBindSkeleton(model: ChrModelData): ClassifiedBindSkeleton {
+  const cached = classifiedSkeletonCache.get(model);
+  if (cached) return cached;
+
+  const bc = model.boneCount;
+  const refInvBind = getReferenceInvBind(model);
+  const bindMats = new Float32Array(bc * 16);
+  const pos: [number, number, number][] = new Array(bc);
+  for (let b = 0; b < bc; b++) {
+    invertMat4Col(refInvBind, b * 16, bindMats, b * 16);
+    pos[b] = [bindMats[b * 16 + 12], bindMats[b * 16 + 13], bindMats[b * 16 + 14]];
+  }
+
+  const children: number[][] = Array.from({ length: bc }, () => []);
+  for (let i = 0; i < bc; i++) {
+    const p = model.parent[i];
+    if (p >= 0 && p < bc) children[p].push(i);
+  }
+
+  const posAnc =
+    model.rightHand >= 0 && model.rightHand < bc
+      ? getBoneAncestors(model.parent, model.rightHand, bc).reverse()
+      : [];
+  const negAnc =
+    model.leftHand >= 0 && model.leftHand < bc
+      ? getBoneAncestors(model.parent, model.leftHand, bc).reverse()
+      : [];
+  const negSet = new Set(negAnc);
+
+  let chest = bc > 4 ? 4 : Math.max(0, bc - 1);
+  for (const b of posAnc) {
+    if (negSet.has(b)) chest = b;
+  }
+
+  const spineAnc = getBoneAncestors(model.parent, chest, bc).reverse();
+  const armRSet = new Set(posAnc.filter((b) => b > chest));
+  const armLSet = new Set(negAnc.filter((b) => b > chest));
+
+  const spine = [...spineAnc];
+  let cur = chest;
+  while (cur >= 0 && cur < bc) {
+    let next = -1;
+    for (const c of children[cur]) {
+      if (armRSet.has(c) || armLSet.has(c)) continue;
+      if (Math.abs(pos[c][0]) < 0.045 && pos[c][1] >= pos[cur][1] - 0.02 && pos[c][2] < 0.05) {
+        if (next < 0 || pos[c][1] > pos[next][1]) next = c;
+      }
+    }
+    if (next < 0 || spine.includes(next)) break;
+    spine.push(next);
+    cur = next;
+  }
+  const spineSet = new Set(spine);
+
+  const armR = posAnc.filter((b) => !spineSet.has(b));
+  const armL = negAnc.filter((b) => !spineSet.has(b));
+  const armSet = new Set([...armR, ...armL]);
+
+  let posFoot = -1;
+  let negFoot = -1;
+  let minPY = Infinity;
+  let minNY = Infinity;
+  for (let b = 0; b < bc; b++) {
+    if (spineSet.has(b) || armSet.has(b)) continue;
+    if (getBoneAncestors(model.parent, b, bc).includes(chest)) continue;
+    if (pos[b][0] > 0.025 && pos[b][1] < minPY) {
+      minPY = pos[b][1];
+      posFoot = b;
+    }
+    if (pos[b][0] < -0.025 && pos[b][1] < minNY) {
+      minNY = pos[b][1];
+      negFoot = b;
+    }
+  }
+
+  const legR =
+    posFoot >= 0
+      ? getBoneAncestors(model.parent, posFoot, bc).reverse().filter((b) => !spineSet.has(b))
+      : [];
+  const legL =
+    negFoot >= 0
+      ? getBoneAncestors(model.parent, negFoot, bc).reverse().filter((b) => !spineSet.has(b))
+      : [];
+
+  const structural = new Set<number>([...spine, ...armR, ...armL, ...legR, ...legL]);
+  const headBone = spine[spine.length - 1] ?? 0;
+  const headY = pos[headBone]?.[1] ?? model.height;
+  const footY = Math.min(
+    pos[legR[legR.length - 1]]?.[1] ?? 0,
+    pos[legL[legL.length - 1]]?.[1] ?? 0,
+    0.05
+  );
+  const pelvisBone = spine[1] ?? spine[0] ?? 0;
+  const pelvisY = pos[pelvisBone]?.[1] ?? model.height * 0.55;
+
+  const classified: ClassifiedBindSkeleton = {
+    spine,
+    armR,
+    armL,
+    legR,
+    legL,
+    structural,
+    bindMats,
+    refInvBind,
+    pos,
+    headY,
+    footY,
+    pelvisY,
+  };
+  classifiedSkeletonCache.set(model, classified);
+  return classified;
+}
+
+export function armorPartNeedsRemap(part: ChrPart, targetModel: ChrModelData): boolean {
+  const posAttr = part.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+  const weightAttr = part.geometry.getAttribute('aWeight') as THREE.BufferAttribute | undefined;
+  const boneIdxAttr = part.geometry.getAttribute('aBoneIdx') as THREE.BufferAttribute | undefined;
+  const nv = posAttr?.count ?? 0;
+
+  if (weightAttr && boneIdxAttr) {
+    for (let i = 0; i < nv; i++) {
+      for (let k = 0; k < 3; k++) {
+        if (weightAttr.getComponent(i, k) > 0.001) {
+          const b = Math.round(boneIdxAttr.getComponent(i, k));
+          if (b < 0 || b >= targetModel.boneCount || b >= part.boneCount) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+
+  if (nv <= 4) return false;
+
+  const tgtCl = classifyModelBindSkeleton(targetModel);
+  const checkBones = Math.min(8, part.boneCount, targetModel.boneCount);
+  const tmpM = new Float32Array(16);
+  for (let b = 0; b < checkBones; b++) {
+    if (!invertMat4Col(part.invBind, b * 16, tmpM, 0)) continue;
+    const tp = tgtCl.pos[b];
+    const dist = Math.hypot(tmpM[12] - tp[0], tmpM[13] - tp[1], tmpM[14] - tp[2]);
+    if (dist > 0.12) return true;
+  }
+
+  return false;
+}
+
 export function remapArmorPartToModel(
   part: ChrPart,
-  sourceModel: ChrModelData,
+  sourceModel: ChrModelData | null,
   targetModel: ChrModelData
 ): ChrPart {
-  if (
+  const sameSkeleton =
+    sourceModel === null ||
     sourceModel === targetModel ||
-    (part.boneCount === targetModel.boneCount &&
-      sourceModel.boneCount === targetModel.boneCount &&
-      sourceModel.parent.every((v, i) => v === targetModel.parent[i]))
-  ) {
+    (sourceModel.boneCount === targetModel.boneCount &&
+      sourceModel.parent.every((v, i) => v === targetModel.parent[i]));
+
+  if (sameSkeleton && !armorPartNeedsRemap(part, targetModel)) {
     return part;
   }
 
-  const srcWorld = evaluateModelIdleWorld(sourceModel);
-  const tgtWorld = evaluateModelIdleWorld(targetModel);
+  const tgtCl = classifyModelBindSkeleton(targetModel);
 
-  const measureSpan = (world: Float32Array, bc: number) => {
-    let minX = Infinity, maxX = -Infinity;
-    let minY = Infinity, maxY = -Infinity;
-    let minZ = Infinity, maxZ = -Infinity;
-    for (let i = 0; i < bc; i++) {
-      const x = world[i * 16 + 12];
-      const y = world[i * 16 + 13];
-      const z = world[i * 16 + 14];
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
-      if (z < minZ) minZ = z;
-      if (z > maxZ) maxZ = z;
+  const srcMatchesPart = (() => {
+    if (!sourceModel || part.boneCount < 8 || sourceModel.boneCount < 8) return false;
+    const srcCl = classifyModelBindSkeleton(sourceModel);
+    const tmpM = new Float32Array(16);
+    const checkCount = Math.min(8, part.boneCount, sourceModel.boneCount);
+    for (let b = 0; b < checkCount; b++) {
+      if (!invertMat4Col(part.invBind, b * 16, tmpM, 0)) continue;
+      const sp = srcCl.pos[b];
+      if (Math.hypot(tmpM[12] - sp[0], tmpM[13] - sp[1], tmpM[14] - sp[2]) > 0.12) {
+        return false;
+      }
     }
-    return {
-      minY: Number.isFinite(minY) ? minY : 0,
-      spanX: Math.max(0.2, (maxX - minX) * 0.5),
-      spanY: Math.max(0.4, maxY - minY),
-      spanZ: Math.max(0.2, (maxZ - minZ) * 0.5),
+    const wAttr = part.geometry.getAttribute('aWeight') as THREE.BufferAttribute | undefined;
+    const bAttr = part.geometry.getAttribute('aBoneIdx') as THREE.BufferAttribute | undefined;
+    if (wAttr && bAttr) {
+      for (let i = 0; i < wAttr.count; i++) {
+        for (let k = 0; k < 3; k++) {
+          if (wAttr.getComponent(i, k) > 0.001) {
+            const b = Math.round(bAttr.getComponent(i, k));
+            if (b < 0 || b >= sourceModel.boneCount) return false;
+          }
+        }
+      }
+    }
+    return true;
+  })();
+
+  const boneMap = new Int32Array(part.boneCount);
+  const sourceFrameInvBind: Float32Array[] = new Array(part.boneCount);
+  let scale = 1.0;
+
+  if (srcMatchesPart && sourceModel) {
+    const srcCl = classifyModelBindSkeleton(sourceModel);
+    const sSpanY = Math.max(0.3, srcCl.headY - srcCl.footY);
+    const tSpanY = Math.max(0.3, tgtCl.headY - tgtCl.footY);
+    scale = Math.max(0.65, Math.min(1.5, tSpanY / sSpanY));
+
+    const mapChain = (sArr: number[], tArr: number[]) => {
+      if (sArr.length === 0 || tArr.length === 0) return;
+      for (let i = 0; i < sArr.length; i++) {
+        const sb = sArr[i];
+        const ti = Math.min(
+          tArr.length - 1,
+          Math.round((i * (tArr.length - 1)) / Math.max(1, sArr.length - 1))
+        );
+        boneMap[sb] = tArr[ti];
+        sourceFrameInvBind[sb] = part.invBind.slice(sb * 16, sb * 16 + 16);
+      }
     };
-  };
 
-  const srcSpan = measureSpan(srcWorld, sourceModel.boneCount);
-  const tgtSpan = measureSpan(tgtWorld, targetModel.boneCount);
+    mapChain(srcCl.spine, tgtCl.spine);
+    mapChain(srcCl.armR, tgtCl.armR);
+    mapChain(srcCl.armL, tgtCl.armL);
+    mapChain(srcCl.legR, tgtCl.legR);
+    mapChain(srcCl.legL, tgtCl.legL);
 
-  const boneMap = new Int32Array(Math.max(part.boneCount, sourceModel.boneCount));
-  for (let sb = 0; sb < boneMap.length; sb++) {
-    if (sb === 0) {
-      boneMap[sb] = 0;
-      continue;
+    const tmpMul = new Float32Array(16);
+    for (let sb = 0; sb < part.boneCount; sb++) {
+      if (sourceFrameInvBind[sb]) continue;
+      if (sb >= sourceModel.boneCount) {
+        boneMap[sb] = 0;
+        sourceFrameInvBind[sb] = part.invBind.slice(0, 16);
+        continue;
+      }
+      const anc = getBoneAncestors(sourceModel.parent, sb, sourceModel.boneCount);
+      const stAnc = anc.find((b) => srcCl.structural.has(b));
+      const useAnc = stAnc !== undefined ? stAnc : 0;
+      boneMap[sb] = boneMap[useAnc] ?? 0;
+
+      const res = new Float32Array(16);
+      mulMat4Col(srcCl.bindMats, sb * 16, part.invBind, sb * 16, tmpMul, 0);
+      mulMat4Col(srcCl.refInvBind, useAnc * 16, tmpMul, 0, res, 0);
+      sourceFrameInvBind[sb] = res;
     }
-    if (sb === 1 && targetModel.boneCount > 1) {
-      boneMap[sb] = 1;
-      continue;
+  } else {
+    const partBind = new Float32Array(part.boneCount * 16);
+    const partPos: [number, number, number][] = new Array(part.boneCount);
+    let pMinY = Infinity;
+    let pMaxY = -Infinity;
+    for (let b = 0; b < part.boneCount; b++) {
+      const ok = invertMat4Col(part.invBind, b * 16, partBind, b * 16);
+      const py = partBind[b * 16 + 13];
+      if (ok && Math.abs(py) < 50) {
+        partPos[b] = [partBind[b * 16 + 12], py, partBind[b * 16 + 14]];
+        if (b < 8 || Math.abs(py) > 0.001) {
+          if (py < pMinY) pMinY = py;
+          if (py > pMaxY) pMaxY = py;
+        }
+      } else {
+        partPos[b] = [0, 0, 0];
+      }
     }
-    if (sb === sourceModel.rightHand && targetModel.rightHand >= 0) {
-      boneMap[sb] = targetModel.rightHand;
-      continue;
-    }
-    if (sb === sourceModel.leftHand && targetModel.leftHand >= 0) {
-      boneMap[sb] = targetModel.leftHand;
-      continue;
-    }
-    const clampedSb = Math.min(sb, sourceModel.boneCount - 1);
-    const sx = srcWorld[clampedSb * 16 + 12];
-    const sy = srcWorld[clampedSb * 16 + 13];
-    const sz = srcWorld[clampedSb * 16 + 14];
-    const side = Math.abs(sx) < 0.045 ? 0 : sx > 0 ? 1 : -1;
 
-    const nsx = sx / srcSpan.spanX;
-    const nsy = (sy - srcSpan.minY) / srcSpan.spanY;
-    const nsz = sz / srcSpan.spanZ;
+    const pelvisY =
+      (part.boneCount > 1 ? partPos[1][1] : 0) ||
+      (part.boneCount > 0 ? partPos[0][1] : 0) ||
+      1.0;
+    const pHead =
+      (part.boneCount > 7 ? partPos[7][1] : 0) ||
+      (Number.isFinite(pMaxY) ? pMaxY : targetModel.height);
+    const pSpanY = Math.max(
+      0.3,
+      pHead - Math.max(0, Number.isFinite(pMinY) ? pMinY : 0)
+    );
+    const tSpanY = Math.max(0.3, tgtCl.headY - tgtCl.footY);
+    scale = Math.max(0.65, Math.min(1.5, tSpanY / pSpanY));
 
-    let bestTb = Math.min(clampedSb, targetModel.boneCount - 1);
-    let bestScore = Infinity;
+    for (let sb = 0; sb < part.boneCount; sb++) {
+      if (sb <= 7 && sb < tgtCl.spine.length) {
+        boneMap[sb] = tgtCl.spine[sb];
+        sourceFrameInvBind[sb] = part.invBind.slice(sb * 16, sb * 16 + 16);
+        continue;
+      }
 
-    for (let pass = 0; pass < 2; pass++) {
-      for (let tb = 0; tb < targetModel.boneCount; tb++) {
-        const tx = tgtWorld[tb * 16 + 12];
-        const tSide = Math.abs(tx) < 0.055 ? 0 : tx > 0 ? 1 : -1;
-        if (pass === 0 && tSide !== side) continue;
-        const ty = tgtWorld[tb * 16 + 13];
-        const tz = tgtWorld[tb * 16 + 14];
-        const ntx = tx / tgtSpan.spanX;
-        const nty = (ty - tgtSpan.minY) / tgtSpan.spanY;
-        const ntz = tz / tgtSpan.spanZ;
-        const dx = ntx - nsx;
-        const dy = nty - nsy;
-        const dz = ntz - nsz;
-        const score = dx * dx * 1.4 + dy * dy * 2.2 + dz * dz * 1.1;
+      const [sx, sy, sz] = partPos[sb];
+      const side = Math.abs(sx) < 0.03 ? 0 : sx > 0 ? 1 : -1;
+      const isLeg = sy <= pelvisY * 1.06 && Math.abs(sx) < 0.25 * (pHead / 1.7);
+      const candidates = isLeg
+        ? side >= 0
+          ? tgtCl.legR
+          : tgtCl.legL
+        : sy >= pelvisY * 1.1 && Math.abs(sx) < 0.05
+          ? tgtCl.spine
+          : side > 0
+            ? tgtCl.armR
+            : side < 0
+              ? tgtCl.armL
+              : tgtCl.spine;
+      const pool = candidates.length > 0 ? candidates : tgtCl.spine;
+
+      let bestTb = pool[0] ?? 0;
+      let bestScore = Infinity;
+      let bestAxisDot = 0;
+      const pOff = sb * 16;
+
+      for (const tb of pool) {
+        const [tx, ty, tz] = tgtCl.pos[tb];
+        const tOff = tb * 16;
+        const dist = Math.hypot(
+          (tx - sx * scale) * 1.1,
+          (ty - sy * scale) * 1.3,
+          tz - sz * scale
+        );
+        const dx =
+          partBind[pOff] * tgtCl.bindMats[tOff] +
+          partBind[pOff + 1] * tgtCl.bindMats[tOff + 1] +
+          partBind[pOff + 2] * tgtCl.bindMats[tOff + 2];
+        const dy =
+          partBind[pOff + 4] * tgtCl.bindMats[tOff + 4] +
+          partBind[pOff + 5] * tgtCl.bindMats[tOff + 5] +
+          partBind[pOff + 6] * tgtCl.bindMats[tOff + 6];
+        const dz =
+          partBind[pOff + 8] * tgtCl.bindMats[tOff + 8] +
+          partBind[pOff + 9] * tgtCl.bindMats[tOff + 9] +
+          partBind[pOff + 10] * tgtCl.bindMats[tOff + 10];
+        const axisDot = dx + dy + dz;
+        const rotPen = Math.max(0, 3 - axisDot) * 0.45;
+        const score = dist + rotPen;
         if (score < bestScore) {
           bestScore = score;
           bestTb = tb;
+          bestAxisDot = axisDot;
         }
       }
-      if (bestScore < Infinity) break;
-    }
-    boneMap[sb] = bestTb;
-  }
 
-  const pbc = Math.min(part.boneCount, sourceModel.boneCount);
-  const srcSkin = new Float32Array(pbc * 16);
-  for (let b = 0; b < pbc; b++) {
-    mulMat4Col(srcWorld, b * 16, part.invBind, b * 16, srcSkin, b * 16);
-  }
-
-  const newInvBind = new Float32Array(targetModel.boneCount * 16);
-  const tmpM = new THREE.Matrix4();
-  const invM = new THREE.Matrix4();
-  for (let b = 0; b < targetModel.boneCount; b++) {
-    tmpM.fromArray(tgtWorld, b * 16);
-    if (Math.abs(tmpM.determinant()) > 1e-8) {
-      invM.copy(tmpM).invert();
-      newInvBind.set(invM.elements, b * 16);
-    } else {
-      newInvBind[b * 16] = 1;
-      newInvBind[b * 16 + 5] = 1;
-      newInvBind[b * 16 + 10] = 1;
-      newInvBind[b * 16 + 15] = 1;
+      boneMap[sb] = bestTb;
+      if (bestAxisDot > 2.0) {
+        sourceFrameInvBind[sb] = part.invBind.slice(pOff, pOff + 16);
+      } else {
+        const ancB =
+          bestTb < part.boneCount ? bestTb : part.boneCount > 1 ? 1 : 0;
+        sourceFrameInvBind[sb] = part.invBind.slice(ancB * 16, ancB * 16 + 16);
+      }
     }
   }
 
+  const newInvBind = new Float32Array(tgtCl.refInvBind);
   const posAttr = part.geometry.getAttribute('position') as THREE.BufferAttribute;
   const normAttr = part.geometry.getAttribute('normal') as THREE.BufferAttribute | undefined;
   const weightAttr = part.geometry.getAttribute('aWeight') as THREE.BufferAttribute;
@@ -1144,11 +1462,12 @@ export function remapArmorPartToModel(
   const idxAttr = part.geometry.getIndex();
 
   const nv = posAttr.count;
-  const posScale = targetModel.height / Math.max(0.3, sourceModel.height);
   const newPos = new Float32Array(nv * 3);
   const newNorm = new Float32Array(nv * 3);
   const newWeight = new Float32Array(weightAttr.array as Float32Array);
   const newBoneIdx = new Float32Array(nv * 3);
+  const tgtBindMats = tgtCl.bindMats;
+  const maxTgtBone = Math.max(0, targetModel.boneCount - 1);
 
   for (let i = 0; i < nv; i++) {
     const px = posAttr.getX(i);
@@ -1164,32 +1483,47 @@ export function remapArmorPartToModel(
 
     for (let k = 0; k < 3; k++) {
       const w = weightAttr.getComponent(i, k);
-      const sb = Math.max(0, Math.min(part.boneCount - 1, Math.round(boneIdxAttr.getComponent(i, k))));
-      newBoneIdx[i * 3 + k] = boneMap[sb] ?? 0;
-      if (w > 0 && sb < pbc) {
-        const m = sb * 16;
-        wx += w * (srcSkin[m] * px + srcSkin[m + 4] * py + srcSkin[m + 8] * pz + srcSkin[m + 12]);
-        wy += w * (srcSkin[m + 1] * px + srcSkin[m + 5] * py + srcSkin[m + 9] * pz + srcSkin[m + 13]);
-        wz += w * (srcSkin[m + 2] * px + srcSkin[m + 6] * py + srcSkin[m + 10] * pz + srcSkin[m + 14]);
-        rnx += w * (srcSkin[m] * nx + srcSkin[m + 4] * ny + srcSkin[m + 8] * nz);
-        rny += w * (srcSkin[m + 1] * nx + srcSkin[m + 5] * ny + srcSkin[m + 9] * nz);
-        rnz += w * (srcSkin[m + 2] * nx + srcSkin[m + 6] * ny + srcSkin[m + 10] * nz);
+      const rawSb = Math.round(boneIdxAttr.getComponent(i, k));
+      const sb = Math.max(0, Math.min(part.boneCount - 1, rawSb));
+      const mappedTb = Math.max(0, Math.min(maxTgtBone, boneMap[sb] ?? 0));
+      newBoneIdx[i * 3 + k] = mappedTb;
+
+      if (w > 0 && rawSb >= 0 && rawSb < part.boneCount) {
+        const ib = sourceFrameInvBind[sb];
+        const bOff = mappedTb * 16;
+
+        const lx = (ib[0] * px + ib[4] * py + ib[8] * pz + ib[12]) * scale;
+        const ly = (ib[1] * px + ib[5] * py + ib[9] * pz + ib[13]) * scale;
+        const lz = (ib[2] * px + ib[6] * py + ib[10] * pz + ib[14]) * scale;
+
+        wx += w * (tgtBindMats[bOff] * lx + tgtBindMats[bOff + 4] * ly + tgtBindMats[bOff + 8] * lz + tgtBindMats[bOff + 12]);
+        wy += w * (tgtBindMats[bOff + 1] * lx + tgtBindMats[bOff + 5] * ly + tgtBindMats[bOff + 9] * lz + tgtBindMats[bOff + 13]);
+        wz += w * (tgtBindMats[bOff + 2] * lx + tgtBindMats[bOff + 6] * ly + tgtBindMats[bOff + 10] * lz + tgtBindMats[bOff + 14]);
+
+        const lnx = ib[0] * nx + ib[4] * ny + ib[8] * nz;
+        const lny = ib[1] * nx + ib[5] * ny + ib[9] * nz;
+        const lnz = ib[2] * nx + ib[6] * ny + ib[10] * nz;
+
+        rnx += w * (tgtBindMats[bOff] * lnx + tgtBindMats[bOff + 4] * lny + tgtBindMats[bOff + 8] * lnz);
+        rny += w * (tgtBindMats[bOff + 1] * lnx + tgtBindMats[bOff + 5] * lny + tgtBindMats[bOff + 9] * lnz);
+        rnz += w * (tgtBindMats[bOff + 2] * lnx + tgtBindMats[bOff + 6] * lny + tgtBindMats[bOff + 10] * lnz);
+
         wSum += w;
       }
     }
 
     if (wSum > 0.001) {
-      newPos[i * 3] = (wx / wSum) * posScale;
-      newPos[i * 3 + 1] = (wy / wSum) * posScale;
-      newPos[i * 3 + 2] = (wz / wSum) * posScale;
+      newPos[i * 3] = wx / wSum;
+      newPos[i * 3 + 1] = wy / wSum;
+      newPos[i * 3 + 2] = wz / wSum;
       const nl = Math.hypot(rnx, rny, rnz) || 1;
       newNorm[i * 3] = rnx / nl;
       newNorm[i * 3 + 1] = rny / nl;
       newNorm[i * 3 + 2] = rnz / nl;
     } else {
-      newPos[i * 3] = px * posScale;
-      newPos[i * 3 + 1] = py * posScale;
-      newPos[i * 3 + 2] = pz * posScale;
+      newPos[i * 3] = px * scale;
+      newPos[i * 3 + 1] = py * scale;
+      newPos[i * 3 + 2] = pz * scale;
       newNorm[i * 3] = nx;
       newNorm[i * 3 + 1] = ny;
       newNorm[i * 3 + 2] = nz;

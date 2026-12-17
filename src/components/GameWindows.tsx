@@ -23,6 +23,12 @@ import { useI18n } from '../i18n/I18nContext';
 import { formatUiText } from '../i18n/uiStrings';
 import { AppLanguage, LANGUAGE_OPTIONS } from '../i18n/types';
 import {
+  copyDiagnosticLogTxt,
+  saveDiagnosticLogTxt,
+  shareDiagnosticLogTxt,
+} from '../net/shaiyaLog';
+import { shaiyaClient } from '../net/shaiyaClient';
+import {
   translateClassName,
   translateGuildRank,
   translateItemDescription,
@@ -154,6 +160,8 @@ interface GameWindowsProps {
   zOrder: WindowId[];
   player: PlayerStats;
   appearance: PlayerAppearance;
+  networkMode?: 'online' | 'local';
+  activeMapId?: number;
   skills: SkillDef[];
   hotbarSlots?: (string | null)[];
   mallItems: MallItem[];
@@ -270,6 +278,8 @@ export const GameWindows: React.FC<GameWindowsProps> = ({
   zOrder,
   player,
   appearance,
+  networkMode = 'local',
+  activeMapId = 1,
   skills,
   hotbarSlots = [],
   mallItems,
@@ -379,6 +389,56 @@ export const GameWindows: React.FC<GameWindowsProps> = ({
   const [warehouseSearch, setWarehouseSearch] = useState('');
   const [guildNameInput, setGuildNameInput] = useState('');
   const [guildNoticeDraft, setGuildNoticeDraft] = useState(guild.notice);
+  const [diagLogStatus, setDiagLogStatus] = useState('');
+
+  const buildWorldDiagContext = () => {
+    const ep = shaiyaClient.getEndpoint();
+    return {
+      stage: 'world',
+      networkMode,
+      online: shaiyaClient.online,
+      host: ep.host,
+      loginPort: ep.loginPort,
+      gamePort: ep.gamePort,
+      charName: player.name,
+      mapId: activeMapId,
+    };
+  };
+
+  const handleSaveWorldLog = async () => {
+    try {
+      const res = await saveDiagnosticLogTxt(
+        `shaiya-jeclan-${Date.now()}.txt`,
+        buildWorldDiagContext()
+      );
+      setDiagLogStatus(
+        L(`Guardado: ${res.location}`, `Saved: ${res.location}`, `Salvat: ${res.location}`)
+      );
+    } catch (err) {
+      setDiagLogStatus(err instanceof Error ? err.message : L('Error al guardar .txt', 'Failed to save .txt', 'Eroare la salvare .txt'));
+    }
+  };
+
+  const handleShareWorldLog = async () => {
+    try {
+      await shareDiagnosticLogTxt(
+        `shaiya-jeclan-${Date.now()}.txt`,
+        buildWorldDiagContext()
+      );
+      setDiagLogStatus(L('Archivo .txt listo para compartir.', '.txt file shared.', 'Fișier .txt partajat.'));
+    } catch (err) {
+      setDiagLogStatus(err instanceof Error ? err.message : L('Error al compartir .txt', 'Failed to share .txt', 'Eroare la partajare .txt'));
+    }
+  };
+
+  const handleCopyWorldLog = async () => {
+    try {
+      await copyDiagnosticLogTxt(buildWorldDiagContext());
+      setDiagLogStatus(L('Log copiado al portapapeles.', 'Log copied to clipboard.', 'Log copiat.'));
+    } catch (err) {
+      setDiagLogStatus(err instanceof Error ? err.message : L('Error al copiar log', 'Failed to copy log', 'Eroare la copiere'));
+    }
+  };
 
   const selectedGlbEntry =
     customGlbCostumes.find((c) => c.id === selectedGlbId) ??
@@ -980,10 +1040,10 @@ export const GameWindows: React.FC<GameWindowsProps> = ({
                                   wingsRotY: 0,
                                   wingsRotZ: 0,
                                   wingsScale: 1,
-                                  faceLightIntensity: 0,
+                                  faceLightIntensity: 1,
                                   faceLightY: 0,
-                                  faceLightZ: 0,
-                                  glbBrightness: 1,
+                                  faceLightZ: -0.8,
+                                  glbBrightness: 1.5,
                                   glbContrast: 1,
                                   glbSaturation: 1,
                                   glbColorHex: '#ffffff',
@@ -996,49 +1056,97 @@ export const GameWindows: React.FC<GameWindowsProps> = ({
                           </div>
 
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1.5 text-[10px]">
-                            <label className="flex items-center gap-2">
+                            <div className="flex items-center gap-1">
                               <span className="text-[#cbb88c] w-14 shrink-0">{t('mall.glbScale')}</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateCustomGlb(selectedGlbEntry.id, {
+                                    scale: Math.round(Math.max(0.4, selectedGlbEntry.scale - 0.005) * 1000) / 1000,
+                                  })
+                                }
+                                className="w-5 h-5 flex items-center justify-center rounded-sm border border-[#59472b] bg-[#16120d] text-[#fde68a] hover:border-[#d8b057] font-bold leading-none shrink-0"
+                                aria-label={`- ${t('mall.glbScale')}`}
+                              >
+                                -
+                              </button>
                               <input
                                 type="range"
                                 min={0.4}
                                 max={2.0}
-                                step={0.02}
+                                step={0.005}
                                 value={selectedGlbEntry.scale}
                                 onChange={(e) =>
                                   onUpdateCustomGlb(selectedGlbEntry.id, {
                                     scale: Number(e.target.value),
                                   })
                                 }
-                                className="flex-1 accent-[#d8b057]"
+                                className="flex-1 min-w-0 accent-[#d8b057]"
                               />
-                              <span className="font-shaiya-num text-white w-9 text-right">
-                                {selectedGlbEntry.scale.toFixed(2)}x
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateCustomGlb(selectedGlbEntry.id, {
+                                    scale: Math.round(Math.min(2.0, selectedGlbEntry.scale + 0.005) * 1000) / 1000,
+                                  })
+                                }
+                                className="w-5 h-5 flex items-center justify-center rounded-sm border border-[#59472b] bg-[#16120d] text-[#fde68a] hover:border-[#d8b057] font-bold leading-none shrink-0"
+                                aria-label={`+ ${t('mall.glbScale')}`}
+                              >
+                                +
+                              </button>
+                              <span className="font-shaiya-num text-white w-11 text-right shrink-0">
+                                {selectedGlbEntry.scale.toFixed(3)}x
                               </span>
-                            </label>
+                            </div>
 
-                            <label className="flex items-center gap-2">
+                            <div className="flex items-center gap-1">
                               <span className="text-[#cbb88c] w-14 shrink-0">{L('Altura Y', 'Height Y', 'Înălțime Y')}</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateCustomGlb(selectedGlbEntry.id, {
+                                    offsetY: Math.round(Math.max(-0.5, selectedGlbEntry.offsetY - 0.005) * 1000) / 1000,
+                                  })
+                                }
+                                className="w-5 h-5 flex items-center justify-center rounded-sm border border-[#59472b] bg-[#16120d] text-[#fde68a] hover:border-[#d8b057] font-bold leading-none shrink-0"
+                                aria-label={`- ${L('Altura Y', 'Height Y', 'Înălțime Y')}`}
+                              >
+                                -
+                              </button>
                               <input
                                 type="range"
                                 min={-0.5}
                                 max={0.5}
-                                step={0.02}
+                                step={0.005}
                                 value={selectedGlbEntry.offsetY}
                                 onChange={(e) =>
                                   onUpdateCustomGlb(selectedGlbEntry.id, {
                                     offsetY: Number(e.target.value),
                                   })
                                 }
-                                className="flex-1 accent-[#d8b057]"
+                                className="flex-1 min-w-0 accent-[#d8b057]"
                               />
-                              <span className="font-shaiya-num text-white w-9 text-right">
-                                {selectedGlbEntry.offsetY.toFixed(2)}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateCustomGlb(selectedGlbEntry.id, {
+                                    offsetY: Math.round(Math.min(0.5, selectedGlbEntry.offsetY + 0.005) * 1000) / 1000,
+                                  })
+                                }
+                                className="w-5 h-5 flex items-center justify-center rounded-sm border border-[#59472b] bg-[#16120d] text-[#fde68a] hover:border-[#d8b057] font-bold leading-none shrink-0"
+                                aria-label={`+ ${L('Altura Y', 'Height Y', 'Înălțime Y')}`}
+                              >
+                                +
+                              </button>
+                              <span className="font-shaiya-num text-white w-11 text-right shrink-0">
+                                {selectedGlbEntry.offsetY.toFixed(3)}
                               </span>
-                            </label>
+                            </div>
                           </div>
 
                           <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] pt-0.5">
-                            <div className="flex items-center gap-1">
+                            <div className="flex flex-wrap items-center gap-1">
                               <span className="text-[#cbb88c]">{L('Giro:', 'Turn:', 'Rotire:')}</span>
                               {[-90, 0, 90, 180].map((deg) => (
                                 <button
@@ -1056,6 +1164,46 @@ export const GameWindows: React.FC<GameWindowsProps> = ({
                                   {deg}°
                                 </button>
                               ))}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateCustomGlb(selectedGlbEntry.id, {
+                                    rotYDeg: Math.max(-180, Math.round(selectedGlbEntry.rotYDeg - 1)),
+                                  })
+                                }
+                                className="w-5 h-5 flex items-center justify-center rounded-sm border border-[#59472b] bg-[#16120d] text-[#fde68a] hover:border-[#d8b057] font-bold leading-none shrink-0"
+                                aria-label="- 1°"
+                              >
+                                -
+                              </button>
+                              <input
+                                type="range"
+                                min={-180}
+                                max={180}
+                                step={1}
+                                value={selectedGlbEntry.rotYDeg}
+                                onChange={(e) =>
+                                  onUpdateCustomGlb(selectedGlbEntry.id, {
+                                    rotYDeg: Number(e.target.value),
+                                  })
+                                }
+                                className="w-20 sm:w-24 accent-[#d8b057]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateCustomGlb(selectedGlbEntry.id, {
+                                    rotYDeg: Math.min(180, Math.round(selectedGlbEntry.rotYDeg + 1)),
+                                  })
+                                }
+                                className="w-5 h-5 flex items-center justify-center rounded-sm border border-[#59472b] bg-[#16120d] text-[#fde68a] hover:border-[#d8b057] font-bold leading-none shrink-0"
+                                aria-label="+ 1°"
+                              >
+                                +
+                              </button>
+                              <span className="font-shaiya-num text-white w-9 text-right">
+                                {Math.round(selectedGlbEntry.rotYDeg)}°
+                              </span>
                             </div>
 
                             <div className="flex items-center gap-1">
@@ -1252,10 +1400,10 @@ export const GameWindows: React.FC<GameWindowsProps> = ({
                                     type="button"
                                     onClick={() =>
                                       onUpdateCustomGlb(selectedGlbEntry.id, {
-                                        faceLightIntensity: 0,
+                                        faceLightIntensity: 1,
                                         faceLightY: 0,
-                                        faceLightZ: 0,
-                                        glbBrightness: 1,
+                                        faceLightZ: -0.8,
+                                        glbBrightness: 1.5,
                                         glbContrast: 1,
                                         glbSaturation: 1,
                                         glbColorHex: '#ffffff',
@@ -1294,6 +1442,18 @@ export const GameWindows: React.FC<GameWindowsProps> = ({
                                   <span className="text-[#cbb88c] mr-0.5">Presets:</span>
                                   {(
                                     [
+                                      [
+                                        L('Por Defecto', 'Default', 'Implicit'),
+                                        {
+                                          faceLightIntensity: 1,
+                                          faceLightY: 0,
+                                          faceLightZ: -0.8,
+                                          glbBrightness: 1.5,
+                                          glbContrast: 1,
+                                          glbSaturation: 1,
+                                          glbColorHex: '#ffffff',
+                                        },
+                                      ],
                                       [
                                         L('Natural', 'Natural', 'Natural'),
                                         {
@@ -1360,17 +1520,17 @@ export const GameWindows: React.FC<GameWindowsProps> = ({
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1.5">
                                   {(
                                     [
-                                      ['faceLightIntensity', t('mall.glbFaceLight'), 0, 2.5, 0.1, 0, 2],
-                                      ['faceLightY', L('Altura Luz', 'Light Y', 'Lumină Y'), -0.5, 0.5, 0.05, 0, 2],
-                                      ['faceLightZ', L('Frente Luz', 'Light Z', 'Lumină Z'), -0.8, 0.8, 0.05, 0, 2],
-                                      ['glbBrightness', t('mall.glbBrightness'), 0.3, 2.5, 0.05, 1, 2],
-                                      ['glbContrast', t('mall.glbContrast'), 0.4, 2.2, 0.05, 1, 2],
-                                      ['glbSaturation', t('mall.glbSaturation'), 0, 2.0, 0.05, 1, 2],
+                                      ['faceLightIntensity', t('mall.glbFaceLight'), 0, 2.5, 0.01, 1, 2],
+                                      ['faceLightY', L('Altura Luz', 'Light Y', 'Lumină Y'), -0.5, 0.5, 0.005, 0, 3],
+                                      ['faceLightZ', L('Frente Luz', 'Light Z', 'Lumină Z'), -0.8, 0.8, 0.005, -0.8, 3],
+                                      ['glbBrightness', t('mall.glbBrightness'), 0.3, 2.5, 0.01, 1.5, 2],
+                                      ['glbContrast', t('mall.glbContrast'), 0.4, 2.2, 0.01, 1, 2],
+                                      ['glbSaturation', t('mall.glbSaturation'), 0, 2.0, 0.01, 1, 2],
                                     ] as const
                                   ).map(([field, label, min, max, step, defVal, dec]) => {
                                     const val = (selectedGlbEntry[field] as number | undefined) ?? defVal;
                                     const clampStep = (next: number) =>
-                                      Math.round(Math.max(min, Math.min(max, next)) * 100) / 100;
+                                      Math.round(Math.max(min, Math.min(max, next)) * 1000) / 1000;
                                     return (
                                       <div key={field} className="flex items-center gap-1">
                                         <span className="text-[#cbb88c] w-16 shrink-0">{label}</span>
@@ -1411,7 +1571,7 @@ export const GameWindows: React.FC<GameWindowsProps> = ({
                                         >
                                           +
                                         </button>
-                                        <span className="font-shaiya-num text-white w-9 text-right shrink-0">
+                                        <span className="font-shaiya-num text-white w-11 text-right shrink-0">
                                           {val.toFixed(dec)}
                                         </span>
                                       </div>
@@ -1470,35 +1630,35 @@ export const GameWindows: React.FC<GameWindowsProps> = ({
                                 </div>
                               </div>
                             ) : (
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1 text-[10px]">
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1.5 text-[10px]">
                                 {(glbEquipTab === 'weapon'
                                   ? ([
-                                      ['weaponOffsetX', L('Arma X', 'Weapon X', 'Armă X'), -0.45, 0.45, 0.01, 2],
-                                      ['weaponOffsetY', L('Arma Y', 'Weapon Y', 'Armă Y'), -0.45, 0.45, 0.01, 2],
-                                      ['weaponOffsetZ', L('Arma Z', 'Weapon Z', 'Armă Z'), -0.45, 0.45, 0.01, 2],
-                                      ['weaponScale', L('Escala Arma', 'Wpn Scale', 'Scară Armă'), 0.4, 2.2, 0.05, 2],
-                                      ['weaponRotX', 'Rot X', -180, 180, 5, 0],
-                                      ['weaponRotY', 'Rot Y', -180, 180, 5, 0],
-                                      ['weaponRotZ', 'Rot Z', -180, 180, 5, 0],
+                                      ['weaponOffsetX', L('Arma X', 'Weapon X', 'Armă X'), -0.45, 0.45, 0.002, 3],
+                                      ['weaponOffsetY', L('Arma Y', 'Weapon Y', 'Armă Y'), -0.45, 0.45, 0.002, 3],
+                                      ['weaponOffsetZ', L('Arma Z', 'Weapon Z', 'Armă Z'), -0.45, 0.45, 0.002, 3],
+                                      ['weaponScale', L('Escala Arma', 'Wpn Scale', 'Scară Armă'), 0.4, 2.2, 0.01, 2],
+                                      ['weaponRotX', 'Rot X', -180, 180, 1, 0],
+                                      ['weaponRotY', 'Rot Y', -180, 180, 1, 0],
+                                      ['weaponRotZ', 'Rot Z', -180, 180, 1, 0],
                                     ] as const)
                                   : glbEquipTab === 'shield'
                                     ? ([
-                                        ['shieldOffsetX', L('Escudo X', 'Shield X', 'Scut X'), -0.6, 0.6, 0.01, 2],
-                                        ['shieldOffsetY', L('Escudo Y', 'Shield Y', 'Scut Y'), -0.6, 0.6, 0.01, 2],
-                                        ['shieldOffsetZ', L('Escudo Z', 'Shield Z', 'Scut Z'), -0.6, 0.6, 0.01, 2],
-                                        ['shieldScale', L('Escala Esc.', 'Shd Scale', 'Scară Scut'), 0.3, 2.5, 0.05, 2],
-                                        ['shieldRotX', 'Rot X', -180, 180, 5, 0],
-                                        ['shieldRotY', 'Rot Y', -180, 180, 5, 0],
-                                        ['shieldRotZ', 'Rot Z', -180, 180, 5, 0],
+                                        ['shieldOffsetX', L('Escudo X', 'Shield X', 'Scut X'), -0.6, 0.6, 0.002, 3],
+                                        ['shieldOffsetY', L('Escudo Y', 'Shield Y', 'Scut Y'), -0.6, 0.6, 0.002, 3],
+                                        ['shieldOffsetZ', L('Escudo Z', 'Shield Z', 'Scut Z'), -0.6, 0.6, 0.002, 3],
+                                        ['shieldScale', L('Escala Esc.', 'Shd Scale', 'Scară Scut'), 0.3, 2.5, 0.01, 2],
+                                        ['shieldRotX', 'Rot X', -180, 180, 1, 0],
+                                        ['shieldRotY', 'Rot Y', -180, 180, 1, 0],
+                                        ['shieldRotZ', 'Rot Z', -180, 180, 1, 0],
                                       ] as const)
                                     : ([
-                                        ['wingsOffsetX', L('Alas X', 'Wings X', 'Aripi X'), -1.2, 1.2, 0.01, 2],
-                                        ['wingsOffsetY', L('Alas Y', 'Wings Y', 'Aripi Y'), -1.2, 1.2, 0.01, 2],
-                                        ['wingsOffsetZ', L('Alas Z', 'Wings Z', 'Aripi Z'), -1.2, 1.2, 0.01, 2],
-                                        ['wingsScale', L('Escala Alas', 'Wings Scale', 'Scară Aripi'), 0.3, 2.5, 0.05, 2],
-                                        ['wingsRotX', 'Rot X', -180, 180, 5, 0],
-                                        ['wingsRotY', 'Rot Y', -180, 180, 5, 0],
-                                        ['wingsRotZ', 'Rot Z', -180, 180, 5, 0],
+                                        ['wingsOffsetX', L('Alas X', 'Wings X', 'Aripi X'), -1.2, 1.2, 0.002, 3],
+                                        ['wingsOffsetY', L('Alas Y', 'Wings Y', 'Aripi Y'), -1.2, 1.2, 0.002, 3],
+                                        ['wingsOffsetZ', L('Alas Z', 'Wings Z', 'Aripi Z'), -1.2, 1.2, 0.002, 3],
+                                        ['wingsScale', L('Escala Alas', 'Wings Scale', 'Scară Aripi'), 0.3, 2.5, 0.01, 2],
+                                        ['wingsRotX', 'Rot X', -180, 180, 1, 0],
+                                        ['wingsRotY', 'Rot Y', -180, 180, 1, 0],
+                                        ['wingsRotZ', 'Rot Z', -180, 180, 1, 0],
                                       ] as const)
                                 ).map(([field, label, min, max, step, dec]) => {
                                   const isScaleField =
@@ -1508,9 +1668,23 @@ export const GameWindows: React.FC<GameWindowsProps> = ({
                                   const val =
                                     (selectedGlbEntry[field] as number | undefined) ??
                                     (isScaleField ? 1 : 0);
+                                  const clampStep = (next: number) =>
+                                    Math.round(Math.max(min, Math.min(max, next)) * 1000) / 1000;
                                   return (
-                                    <label key={field} className="flex items-center gap-1.5">
+                                    <div key={field} className="flex items-center gap-1">
                                       <span className="text-[#cbb88c] w-16 shrink-0">{label}</span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onUpdateCustomGlb(selectedGlbEntry.id, {
+                                            [field]: clampStep(val - step),
+                                          })
+                                        }
+                                        className="w-5 h-5 flex items-center justify-center rounded-sm border border-[#59472b] bg-[#16120d] text-[#fde68a] hover:border-[#d8b057] font-bold leading-none shrink-0"
+                                        aria-label={`- ${label}`}
+                                      >
+                                        -
+                                      </button>
                                       <input
                                         type="range"
                                         min={min}
@@ -1522,12 +1696,24 @@ export const GameWindows: React.FC<GameWindowsProps> = ({
                                             [field]: Number(e.target.value),
                                           })
                                         }
-                                        className="flex-1 accent-[#60a5fa]"
+                                        className="flex-1 min-w-0 accent-[#60a5fa]"
                                       />
-                                      <span className="font-shaiya-num text-white w-10 text-right">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onUpdateCustomGlb(selectedGlbEntry.id, {
+                                            [field]: clampStep(val + step),
+                                          })
+                                        }
+                                        className="w-5 h-5 flex items-center justify-center rounded-sm border border-[#59472b] bg-[#16120d] text-[#fde68a] hover:border-[#d8b057] font-bold leading-none shrink-0"
+                                        aria-label={`+ ${label}`}
+                                      >
+                                        +
+                                      </button>
+                                      <span className="font-shaiya-num text-white w-11 text-right shrink-0">
                                         {dec === 0 ? `${Math.round(val)}°` : val.toFixed(dec)}
                                       </span>
-                                    </label>
+                                    </div>
                                   );
                                 })}
                               </div>
@@ -3153,7 +3339,44 @@ export const GameWindows: React.FC<GameWindowsProps> = ({
               </button>
             </div>
 
-            {/* Server patch_mobile Updater */}
+            {/* Diagnostic Log Export (.txt) */}
+            <div className="shaiya-subbox px-2.5 py-2 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#f3cf72]">
+                  {L('Diagnóstico de Red (.txt)', 'Network Diagnostic (.txt)', 'Diagnostic Rețea (.txt)')}
+                </span>
+                <span className="text-[9.5px] text-[#cbb88c]">
+                  {networkMode === 'online' ? 'ONLINE' : 'LOCAL'}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                <button
+                  type="button"
+                  onClick={handleSaveWorldLog}
+                  className="shaiya-btn py-1 px-1.5 rounded-sm text-[10px] font-semibold"
+                >
+                  {L('Guardar .txt', 'Save .txt', 'Salvează .txt')}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleShareWorldLog}
+                  className="shaiya-btn py-1 px-1.5 rounded-sm text-[10px] font-semibold"
+                >
+                  {L('Compartir', 'Share', 'Partajează')}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyWorldLog}
+                  className="shaiya-btn py-1 px-1.5 rounded-sm text-[10px] font-semibold"
+                >
+                  {L('Copiar', 'Copy', 'Copiază')}
+                </button>
+              </div>
+              {diagLogStatus && (
+                <p className="text-[10px] text-[#fde68a] break-all leading-snug">{diagLogStatus}</p>
+              )}
+            </div>
+
             {onSyncPatchMobile && (
               <div className="shaiya-subbox px-2.5 py-2 space-y-1.5 border border-[#4a5c78]">
                 <div className="flex items-center justify-between gap-2">

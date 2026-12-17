@@ -213,11 +213,12 @@ export interface SavedCharacter {
   optionId: string;
 }
 
-export type ChatChannel = 'todo' | 'normal' | 'grupo' | 'gremio' | 'sistema';
+export type ChatChannel = 'todo' | 'normal' | 'grupo' | 'gremio' | 'susurro';
+export type ChatMessageChannel = Exclude<ChatChannel, 'todo'> | 'sistema';
 
 export interface ChatMessage {
   id: string;
-  channel: Exclude<ChatChannel, 'todo'>;
+  channel: ChatMessageChannel;
   sender?: string;
   text: string;
   color: string;

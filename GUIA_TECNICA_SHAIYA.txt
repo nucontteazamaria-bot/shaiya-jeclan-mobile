@@ -280,7 +280,30 @@ y `src/net/`:
    - `0xA201` / `0xA202` Lista y seleccion de servidor -> IP/Puerto Game (`30810`).
    - `0xA301` Handshake Game Server (`ps_game` puerto `30810`).
    - `0x0109` Pais (`0=luz`, `1=furia`), `0x0101` Ranuras, `0x0102` Crear PJ,
-     `0x0103` Borrar PJ, `0x0104` Entrar al Mundo.
-   - En mundo (`stage === 'world'`): movimiento `0x0501`, ataque/skills
-     `0x0503`/`0x0511`, pociones `0x020A` y chat `0x1101`/`0x1103`/`0x1104`.
+     `0x0103` Borrar PJ, `0x0104` Entrar al Mundo (`0x0105`/`0x0106`/`0x0108`).
+   - Entrada a zona segura (Estado 4) y visibilidad de jugadores: espera carga
+     DB (~2400ms en Estado 3), envia `0x0201` UNA sola vez y encola `0x0303`
+     (`pendingShapeIds`) hasta confirmar Estado 4; bloquea `0x0501`/skills/
+     ItemMall hasta confirmar zona; portales (`0x020A`) y GateKeeper (`0x020C`
+     por `objectId` de `0x0E01`) esperan `0x020B` sin cambio optimista de mapa.
+   - Cifrado XOR RX (`0x010B`): `ShaiyaXorCipher` y `XorTableCipher` (Java) usan
+     `len = body.length` (no `+2`) manteniendo alineados `0x0303`, `0x0501` y
+     spawns/jugadores remotos EP5 (offset `43`) y EP6 (offset `70`).
+   - En mundo (`stage === 'world'`):
+     * Movimiento / keepalive `0x0501` con byte `motion` (`0=IDLE`, `1=RUN`) cada 4000ms.
+     * Heartbeat `0x0003` cada 45000ms (hilo nativo Java en Android sin duplicado JS).
+     * Combate y skills: `0x0502` PvP, `0x0503` PvE, `0x0511`/`0x0517` en formato
+       `{u8 slotNumber, u32 targetId}` desde `0x0108`, `0x0556` Town Recall y
+       `0x050A` UseItem `{u8 bag, u8 slot}` para pociones `potion_hp`/`mp`/`sp`.
+     * Social/Duelo/Grupo: `0x1102` susurros EP5/EP4, `0x0B02`..`0x0B18` grupo/
+       alianza, `0x0214`..`0x021C` duelos reales en servidor.
+     * Item Mall / Itemmail: solicitud de puntos `0x2605` (el servidor envia
+       `0x2601` y `0x2606` por push sin enviar `0x2606` C->S) y chat `0x1101`..`0x1104`.
+   - Diagnostico de red y Android (`ShaiyaTcpPlugin.java`, `MainActivity.java`,
+     `src/net/shaiyaLog.ts`):
+     * `PARTIAL_WAKE_LOCK` + `WifiLock` para evitar cortes TCP en segundo plano.
+     * Cola FIFO en `ShaiyaTcpPlugin.java` para TX AES-CTR + buffer circular
+       de los ultimos 200 paquetes por canal con volcado forense al desconectar.
+     * Exportacion `.txt` (`Guardar .txt`, `Compartir`, `Copiar`) en Login/PJ y en
+       Opciones dentro del mundo (`shaiya_jeclan_last_log.txt`).
 ================================================================================

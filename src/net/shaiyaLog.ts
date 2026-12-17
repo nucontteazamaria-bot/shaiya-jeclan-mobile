@@ -1,8 +1,9 @@
 import { Capacitor } from '@capacitor/core';
 import { getShaiyaTcpPlugin } from './shaiyaTransport';
 
-const MAX_JS_LOGS = 400;
+const MAX_JS_LOGS = 800;
 const jsLogs: string[] = [];
+let errorHooksInstalled = false;
 
 function nowTime(): string {
   const d = new Date();
@@ -13,12 +14,31 @@ function nowTime(): string {
   return `${hh}:${mm}:${ss}.${ms}`;
 }
 
-export function logNet(source: string, message: string): void {
+export function installGlobalErrorHooks(): void {
+  if (errorHooksInstalled || typeof window === 'undefined') return;
+  errorHooksInstalled = true;
+  window.addEventListener('error', (ev) => {
+    const loc = ev.filename ? ` @ ${ev.filename}:${ev.lineno}:${ev.colno}` : '';
+    logNet('JS_ERR', `${ev.message || 'Unhandled error'}${loc}`);
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    const reason =
+      ev.reason instanceof Error
+        ? `${ev.reason.name}: ${ev.reason.message}`
+        : String(ev.reason ?? 'unknown rejection');
+    logNet('JS_ERR', `UnhandledRejection: ${reason}`);
+  });
+}
+
+installGlobalErrorHooks();
+
+export function logNet(source: string, message: string, skipNativeMirror = false): void {
   const line = `[${nowTime()}][${source}] ${message}`;
   jsLogs.push(line);
   if (jsLogs.length > MAX_JS_LOGS) {
     jsLogs.shift();
   }
+  if (skipNativeMirror) return;
   const native = getShaiyaTcpPlugin();
   if (native?.appendLog) {
     void native.appendLog({ source, message }).catch(() => {});

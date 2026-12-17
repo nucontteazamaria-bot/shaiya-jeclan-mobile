@@ -41,8 +41,12 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
@@ -52,11 +56,14 @@ import javax.crypto.spec.SecretKeySpec;
 public class ShaiyaTcpPlugin extends Plugin {
 
     private static final String TAG = "ShaiyaTcpPlugin";
-    private static final int MAX_LOG_LINES = 800;
+    private static final int MAX_LOG_LINES = 2500;
+    private static final int RING_MAX = 200;
+    private static final long GAME_HEARTBEAT_INTERVAL_SEC = 35L;
     private static final byte[] STREAM_END_SENTINEL = new byte[0];
 
-    private final Deque<String> logBuffer = new ArrayDeque<>(MAX_LOG_LINES + 16);
+    private final Deque<String> logBuffer = new ArrayDeque<>(MAX_LOG_LINES + 32);
     private final Object logLock = new Object();
+    private final AtomicBoolean persistPending = new AtomicBoolean(false);
 
     private interface PacketCipher {
         byte[] process(byte[] body) throws Exception;
@@ -123,9 +130,26 @@ public class ShaiyaTcpPlugin extends Plugin {
         }
     }
 
+    private static final class PacketEvent {
+        final long timeMs;
+        final boolean tx;
+        final int opcode;
+        final int len;
+        final String hexHead;
+
+        PacketEvent(long timeMs, boolean tx, int opcode, int len, String hexHead) {
+            this.timeMs = timeMs;
+            this.tx = tx;
+            this.opcode = opcode;
+            this.len = len;
+            this.hexHead = hexHead;
+        }
+    }
+
     private static class TcpChannel {
         final Object readLock = new Object();
         final Object writeLock = new Object();
+        final Object ringLock = new Object();
         Socket socket;
         OutputStream out;
         volatile boolean closing;
@@ -143,28 +167,67 @@ public class ShaiyaTcpPlugin extends Plugin {
         XorTableCipher xorCipher;
         byte[] aesKey;
         byte[] loginIv;
+
+        // Telemetry & disconnection forensics
+        final long openedAtMs = System.currentTimeMillis();
+        volatile long lastRxMs = openedAtMs;
+        volatile long lastTxMs = openedAtMs;
+        volatile int rxCount = 0;
+        volatile int txCount = 0;
+        volatile int noisyRxLogged = 0;
+        final Deque<PacketEvent> ring = new ArrayDeque<>(RING_MAX + 8);
+        final AtomicBoolean disconnectDumped = new AtomicBoolean(false);
+        ScheduledFuture<?> heartbeatTask;
     }
 
     private final Map<String, TcpChannel> channels = new ConcurrentHashMap<>();
     private final ExecutorService executor = Executors.newCachedThreadPool();
+    private final ExecutorService sendExecutor = Executors.newSingleThreadExecutor();
+    private final ScheduledExecutorService logWriteExecutor = Executors.newSingleThreadScheduledExecutor();
+    private final ScheduledExecutorService heartbeatExecutor = Executors.newSingleThreadScheduledExecutor();
 
     private void addLog(String source, String message) {
+        if (message == null || message.isEmpty()) return;
         String ts = new SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(new Date());
-        String line = "[" + ts + "][" + source + "] " + message;
-        Log.d(TAG, line);
-        String snapshot = null;
+        String[] lines = message.replace("\r", "").split("\n");
         synchronized (logLock) {
-            if (logBuffer.size() >= MAX_LOG_LINES) {
-                logBuffer.removeFirst();
+            for (String part : lines) {
+                String line = "[" + ts + "][" + source + "] " + part;
+                Log.d(TAG, line);
+                if (logBuffer.size() >= MAX_LOG_LINES) {
+                    logBuffer.removeFirst();
+                }
+                logBuffer.addLast(line);
             }
-            logBuffer.addLast(line);
-            snapshot = joinLogLocked();
         }
-        persistLogSnapshot(snapshot);
+        scheduleLogPersist(false);
+    }
+
+    private void scheduleLogPersist(boolean immediate) {
+        if (getContext() == null) return;
+        if (immediate) {
+            persistPending.set(false);
+            try {
+                Future<?> f = logWriteExecutor.submit(this::writeLogFileSafely);
+                f.get(1500, TimeUnit.MILLISECONDS);
+            } catch (Exception ignored) {
+            }
+            return;
+        }
+        if (persistPending.compareAndSet(false, true)) {
+            try {
+                logWriteExecutor.schedule(() -> {
+                    persistPending.set(false);
+                    writeLogFileSafely();
+                }, 250, TimeUnit.MILLISECONDS);
+            } catch (Exception ignored) {
+                persistPending.set(false);
+            }
+        }
     }
 
     private String joinLogLocked() {
-        StringBuilder sb = new StringBuilder(logBuffer.size() * 64);
+        StringBuilder sb = new StringBuilder(logBuffer.size() * 72);
         for (String l : logBuffer) {
             sb.append(l).append('\n');
         }
@@ -175,11 +238,28 @@ public class ShaiyaTcpPlugin extends Plugin {
         return new File(getContext().getFilesDir(), "shaiya_jeclan_last_log.txt");
     }
 
-    private void persistLogSnapshot(String text) {
-        if (text == null || getContext() == null) return;
-        try (FileOutputStream fos = new FileOutputStream(getInternalLogFile(), false)) {
-            fos.write(text.getBytes(StandardCharsets.UTF_8));
+    private synchronized void writeLogFileSafely() {
+        if (getContext() == null) return;
+        String snapshot;
+        synchronized (logLock) {
+            snapshot = joinLogLocked();
+        }
+        File target = getInternalLogFile();
+        File tmp = new File(target.getParentFile(), "shaiya_jeclan_last_log.tmp");
+        try (FileOutputStream fos = new FileOutputStream(tmp, false)) {
+            fos.write(snapshot.getBytes(StandardCharsets.UTF_8));
+            fos.flush();
         } catch (Exception ignored) {
+            return;
+        }
+        if (!tmp.renameTo(target)) {
+            try (FileOutputStream fos = new FileOutputStream(target, false)) {
+                fos.write(snapshot.getBytes(StandardCharsets.UTF_8));
+                fos.flush();
+            } catch (Exception ignored) {
+            }
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
         }
     }
 
@@ -193,6 +273,88 @@ public class ShaiyaTcpPlugin extends Plugin {
         }
         if (data.length > maxLen) sb.append(" ...(").append(data.length).append("B)");
         return sb.toString();
+    }
+
+    private static void ringAdd(TcpChannel ch, boolean tx, int opcode, byte[] data) {
+        if (ch == null) return;
+        long now = System.currentTimeMillis();
+        if (tx) {
+            ch.lastTxMs = now;
+            ch.txCount++;
+        } else {
+            ch.lastRxMs = now;
+            ch.rxCount++;
+        }
+        String head = toHexPreview(data, 18);
+        synchronized (ch.ringLock) {
+            if (ch.ring.size() >= RING_MAX) {
+                ch.ring.removeFirst();
+            }
+            ch.ring.addLast(new PacketEvent(now, tx, opcode, data != null ? data.length : 0, head));
+        }
+    }
+
+    private static boolean isNoisyWorldOpcode(int opcode) {
+        return opcode == 0x0E03 || opcode == 0x0603 || opcode == 0x0601 || opcode == 0x0501;
+    }
+
+    private void dumpDisconnect(String channel, TcpChannel ch, String who, String detail, Throwable ex) {
+        if (ch == null || !ch.disconnectDumped.compareAndSet(false, true)) return;
+        long now = System.currentTimeMillis();
+        StringBuilder sb = new StringBuilder();
+        sb.append("===== DIAGNOSTICO DE DESCONEXION (").append(channel).append(") =====\n");
+        sb.append("quien cierra: ").append(who).append(" | ").append(detail).append('\n');
+        if (ex != null) {
+            sb.append("excepcion: ").append(ex.getClass().getName()).append(": ").append(ex.getMessage()).append('\n');
+            StackTraceElement[] st = ex.getStackTrace();
+            for (int i = 0; i < st.length && i < 6; i++) {
+                sb.append("  en ").append(st[i]).append('\n');
+            }
+        }
+        sb.append(String.format(Locale.US, "uptime=%.1fs | RX=%d | TX=%d | lastRx=%.1fs ago | lastTx=%.1fs ago\n",
+            (now - ch.openedAtMs) / 1000.0, ch.rxCount, ch.txCount,
+            (now - ch.lastRxMs) / 1000.0, (now - ch.lastTxMs) / 1000.0));
+        sb.append("crypto: mode=").append(ch.gameCryptoMode)
+          .append(" rxState=").append(ch.rxCryptoState)
+          .append(" (0=plain,1=AES,2=XOR)\n");
+        try {
+            if (ch.socket != null) {
+                sb.append("socket: closed=").append(ch.socket.isClosed())
+                  .append(" connected=").append(ch.socket.isConnected())
+                  .append(" inShut=").append(ch.socket.isInputShutdown())
+                  .append(" outShut=").append(ch.socket.isOutputShutdown())
+                  .append(" local=").append(ch.socket.getLocalSocketAddress())
+                  .append(" remote=").append(ch.socket.getRemoteSocketAddress()).append('\n');
+            }
+        } catch (Exception ignored) {
+        }
+        int tx1 = 0, tx10 = 0, tx60 = 0, rx10 = 0, rx60 = 0;
+        synchronized (ch.ringLock) {
+            for (PacketEvent e : ch.ring) {
+                long age = now - e.timeMs;
+                if (e.tx) {
+                    if (age <= 1000) tx1++;
+                    if (age <= 10000) tx10++;
+                    if (age <= 60000) tx60++;
+                } else {
+                    if (age <= 10000) rx10++;
+                    if (age <= 60000) rx60++;
+                }
+            }
+            sb.append("ritmo: TX(1s=").append(tx1).append(",10s=").append(tx10).append(",60s=").append(tx60)
+              .append(") RX(10s=").append(rx10).append(",60s=").append(rx60).append(")\n");
+            sb.append("ultimos paquetes (mas antiguo -> mas reciente):\n");
+            int skip = Math.max(0, ch.ring.size() - 60);
+            int idx = 0;
+            for (PacketEvent e : ch.ring) {
+                if (idx++ < skip) continue;
+                sb.append(String.format(Locale.US, "  -%6.2fs %s 0x%04X (%dB) %s\n",
+                    (now - e.timeMs) / 1000.0, e.tx ? "TX" : "RX", e.opcode, e.len, e.hexHead));
+            }
+        }
+        sb.append("===== FIN DIAGNOSTICO DE DESCONEXION =====");
+        addLog("DIAG:" + channel, sb.toString());
+        scheduleLogPersist(true);
     }
 
     @PluginMethod
@@ -273,7 +435,7 @@ public class ShaiyaTcpPlugin extends Plugin {
                         while (off + 2 <= all.length) {
                             int frameLen = (all[off] & 0xFF) | ((all[off + 1] & 0xFF) << 8);
                             if (frameLen < 4 || frameLen > 32768) {
-                                addLog("TCP:" + channel, "Resync invalid frameLen=" + frameLen);
+                                addLog("TCP:" + channel, "Resync invalid frameLen=" + frameLen + " off=" + off + " total=" + all.length);
                                 off = all.length;
                                 break;
                             }
@@ -304,6 +466,7 @@ public class ShaiyaTcpPlugin extends Plugin {
                 ch.streamEndReason = closeReason;
                 ch.frameQueue.offer(STREAM_END_SENTINEL);
                 addLog("TCP:" + channel, "reader ended: " + closeReason);
+                dumpDisconnect(channel, ch, "SERVIDOR (EOF TCP)", closeReason, null);
                 closeChannel(channel, true, closeReason);
             }
         } catch (Exception ex) {
@@ -312,6 +475,7 @@ public class ShaiyaTcpPlugin extends Plugin {
                 ch.streamEndReason = closeReason;
                 ch.frameQueue.offer(STREAM_END_SENTINEL);
                 addLog("TCP:" + channel, "reader ERROR: " + closeReason);
+                dumpDisconnect(channel, ch, "SERVIDOR/RED (readLoop error)", closeReason, ex);
                 emitErrorAndClose(channel, closeReason);
             }
         }
@@ -331,6 +495,7 @@ public class ShaiyaTcpPlugin extends Plugin {
             plainBody = activeDec != null ? activeDec.process(rawBody) : rawBody;
             if (plainBody.length >= 2) {
                 int opcode = (plainBody[0] & 0xFF) | ((plainBody[1] & 0xFF) << 8);
+                ringAdd(ch, false, opcode, plainBody);
                 if (opcode == 0x010B) {
                     if (plainBody.length >= 18) {
                         byte[] xorSeed = Arrays.copyOfRange(plainBody, 2, 18);
@@ -363,7 +528,8 @@ public class ShaiyaTcpPlugin extends Plugin {
                         ch.decCipher = ch.aesDecCipher;
                         addLog("CRYPTO:" + channel, "RX returned to continuous AES-CTR on 0x0107");
                     }
-                } else {
+                } else if (!isNoisyWorldOpcode(opcode) || ch.noisyRxLogged < 8) {
+                    if (isNoisyWorldOpcode(opcode)) ch.noisyRxLogged++;
                     addLog("RX:" + channel, String.format(Locale.US, "op=0x%04X len=%d hex=%s", opcode, plainBody.length, toHexPreview(plainBody, 24)));
                 }
             }
@@ -396,7 +562,7 @@ public class ShaiyaTcpPlugin extends Plugin {
             call.reject("Channel not connected: " + channel);
             return;
         }
-        executor.execute(() -> {
+        sendExecutor.execute(() -> {
             try {
                 byte[] bytes = Base64.decode(dataBase64, Base64.DEFAULT);
                 synchronized (ch.writeLock) {
@@ -406,6 +572,7 @@ public class ShaiyaTcpPlugin extends Plugin {
                 call.resolve();
             } catch (Exception ex) {
                 addLog("TCP:" + channel, "send ERROR: " + ex.getMessage());
+                dumpDisconnect(channel, ch, "FALLO AL ENVIAR (send)", String.valueOf(ex.getMessage()), ex);
                 closeChannel(channel, true, ex.getMessage());
                 call.reject("TCP send failed: " + ex.getMessage(), ex);
             }
@@ -424,6 +591,7 @@ public class ShaiyaTcpPlugin extends Plugin {
             addLog("TCP:" + channel, "disconnect");
             closeChannel(channel, false, null);
         }
+        scheduleLogPersist(true);
         call.resolve();
     }
 
@@ -806,11 +974,48 @@ public class ShaiyaTcpPlugin extends Plugin {
                 }
                 ch.frameQueueMode = false;
             }
+            if ("game".equals(channel)) {
+                startGameHeartbeat(channel, ch);
+            }
             call.resolve();
         } catch (Exception ex) {
             addLog("CRYPTO:" + channel, "setGameCrypto ERROR: " + ex.getMessage());
             call.reject("setGameCrypto failed: " + ex.getMessage(), ex);
         }
+    }
+
+    private void startGameHeartbeat(final String channel, final TcpChannel ch) {
+        if (ch.heartbeatTask != null) {
+            ch.heartbeatTask.cancel(false);
+        }
+        ch.heartbeatTask = heartbeatExecutor.scheduleAtFixedRate(() -> {
+            if (ch.closing || channels.get(channel) != ch || ch.socket == null || ch.socket.isClosed()) {
+                return;
+            }
+            sendExecutor.execute(() -> {
+                if (ch.closing || channels.get(channel) != ch || ch.socket == null || ch.socket.isClosed()) {
+                    return;
+                }
+                try {
+                    byte[] plain = new byte[] { 0x03, 0x00 };
+                    synchronized (ch.writeLock) {
+                        byte[] body = ch.encCipher != null ? ch.encCipher.process(plain) : plain;
+                        byte[] framed = framePacket(body);
+                        ch.out.write(framed);
+                        ch.out.flush();
+                    }
+                    ringAdd(ch, true, 0x0003, plain);
+                    long upSec = (System.currentTimeMillis() - ch.openedAtMs) / 1000L;
+                    addLog("HB:" + channel, "TX 0x0003 keepalive (uptime=" + upSec + "s rx=" + ch.rxCount + " tx=" + ch.txCount + ")");
+                } catch (Exception ex) {
+                    if (!ch.closing) {
+                        addLog("HB:" + channel, "0x0003 ERROR: " + ex.getMessage());
+                        dumpDisconnect(channel, ch, "FALLO LATIDO 0x0003", String.valueOf(ex.getMessage()), ex);
+                        emitErrorAndClose(channel, ex.getMessage());
+                    }
+                }
+            });
+        }, GAME_HEARTBEAT_INTERVAL_SEC, GAME_HEARTBEAT_INTERVAL_SEC, TimeUnit.SECONDS);
     }
 
     @PluginMethod
@@ -823,7 +1028,7 @@ public class ShaiyaTcpPlugin extends Plugin {
             call.reject("Channel not connected: " + channel);
             return;
         }
-        executor.execute(() -> {
+        sendExecutor.execute(() -> {
             try {
                 byte[] payload = (payloadB64 == null || payloadB64.isEmpty()) ? new byte[0] : Base64.decode(payloadB64, Base64.DEFAULT);
                 byte[] plain = new byte[2 + payload.length];
@@ -831,16 +1036,20 @@ public class ShaiyaTcpPlugin extends Plugin {
                 plain[1] = (byte) ((opcode >>> 8) & 0xFF);
                 System.arraycopy(payload, 0, plain, 2, payload.length);
 
-                addLog("TX:" + channel, String.format(Locale.US, "op=0x%04X len=%d hex=%s", opcode, plain.length, toHexPreview(plain, 24)));
                 synchronized (ch.writeLock) {
                     byte[] body = ch.encCipher != null ? ch.encCipher.process(plain) : plain;
                     byte[] framed = framePacket(body);
                     ch.out.write(framed);
                     ch.out.flush();
                 }
+                ringAdd(ch, true, opcode, plain);
+                if (opcode != 0x0501 || ch.txCount <= 5) {
+                    addLog("TX:" + channel, String.format(Locale.US, "op=0x%04X len=%d hex=%s", opcode, plain.length, toHexPreview(plain, 24)));
+                }
                 call.resolve();
             } catch (Exception ex) {
-                addLog("TX:" + channel, "sendGamePacket ERROR: " + ex.getMessage());
+                addLog("TX:" + channel, "sendGamePacket ERROR (op=0x" + Integer.toHexString(opcode) + "): " + ex.getMessage());
+                dumpDisconnect(channel, ch, "FALLO AL ENVIAR 0x" + Integer.toHexString(opcode), String.valueOf(ex.getMessage()), ex);
                 closeChannel(channel, true, ex.getMessage());
                 call.reject("sendGamePacket failed: " + ex.getMessage(), ex);
             }
@@ -862,6 +1071,7 @@ public class ShaiyaTcpPlugin extends Plugin {
 
     @PluginMethod
     public void getLogs(PluginCall call) {
+        scheduleLogPersist(true);
         String text;
         synchronized (logLock) {
             text = joinLogLocked();
@@ -877,7 +1087,7 @@ public class ShaiyaTcpPlugin extends Plugin {
         synchronized (logLock) {
             logBuffer.clear();
         }
-        persistLogSnapshot("");
+        scheduleLogPersist(true);
         call.resolve();
     }
 
@@ -1018,6 +1228,13 @@ public class ShaiyaTcpPlugin extends Plugin {
         TcpChannel ch = channels.remove(channel);
         if (ch != null) {
             ch.closing = true;
+            if (ch.heartbeatTask != null) {
+                ch.heartbeatTask.cancel(false);
+                ch.heartbeatTask = null;
+            }
+            if (!emitClose && "game".equals(channel)) {
+                dumpDisconnect(channel, ch, "LA APP (closeChannel)", reason != null ? reason : "cierre solicitado", null);
+            }
             try {
                 if (ch.socket != null) {
                     ch.socket.close();
@@ -1036,8 +1253,12 @@ public class ShaiyaTcpPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         for (String key : channels.keySet()) {
-            closeChannel(key, false, null);
+            closeChannel(key, false, "handleOnDestroy");
         }
+        scheduleLogPersist(true);
+        heartbeatExecutor.shutdownNow();
+        sendExecutor.shutdownNow();
+        logWriteExecutor.shutdownNow();
         executor.shutdownNow();
         super.handleOnDestroy();
     }

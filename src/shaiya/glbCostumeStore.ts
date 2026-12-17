@@ -1,4 +1,6 @@
+import { loadShaiyaEndpoint } from '../net/shaiyaConfig';
 import { CustomGlbCostumeEntry, CustomGlbCostumeMeta } from '../types/shaiya';
+import { downloadNativePatchGlb, isNativeApk, isValidGlbBuffer } from './patchMobileNative';
 
 const DB_NAME = 'shaiya_custom_glb_costumes_v1';
 const DB_VERSION = 1;
@@ -60,16 +62,33 @@ export async function listCustomGlbCostumes(): Promise<CustomGlbCostumeMeta[]> {
       req.onsuccess = () => {
         const rows = (req.result as CustomGlbCostumeEntry[] | undefined) ?? [];
         const MIGRATION_KEY = 'shaiya_glb_hidehead_default_v1';
+        const LIGHT_MIGRATION_KEY = 'shaiya_glb_light_default_v2';
         let needsMigration = false;
+        let needsLightMigration = false;
         try {
           needsMigration = typeof localStorage !== 'undefined' && !localStorage.getItem(MIGRATION_KEY);
+          needsLightMigration = typeof localStorage !== 'undefined' && !localStorage.getItem(LIGHT_MIGRATION_KEY);
         } catch {
           needsMigration = false;
+          needsLightMigration = false;
         }
         const migratedRows: CustomGlbCostumeEntry[] = [];
         for (const r of rows) {
+          let dirty = false;
           if (needsMigration && r.hideHead === false) {
             r.hideHead = true;
+            dirty = true;
+          }
+          if (
+            needsLightMigration &&
+            (r.faceLightIntensity === undefined || r.faceLightIntensity === 0) &&
+            (r.glbBrightness === undefined || r.glbBrightness === 1)
+          ) {
+            r.faceLightIntensity = 1;
+            r.glbBrightness = 1.5;
+            dirty = true;
+          }
+          if (dirty) {
             migratedRows.push(r);
           }
           if (r.buffer) memoryBufferCache.set(r.id, r.buffer);
@@ -80,16 +99,23 @@ export async function listCustomGlbCostumes(): Promise<CustomGlbCostumeMeta[]> {
           } catch {
             // ignore
           }
-          if (migratedRows.length > 0) {
-            try {
-              const wtx = db.transaction(STORE_NAME, 'readwrite');
-              const wstore = wtx.objectStore(STORE_NAME);
-              for (const mr of migratedRows) {
-                wstore.put(mr);
-              }
-            } catch {
-              // ignore write migration errors
+        }
+        if (needsLightMigration) {
+          try {
+            localStorage.setItem(LIGHT_MIGRATION_KEY, '1');
+          } catch {
+            // ignore
+          }
+        }
+        if ((needsMigration || needsLightMigration) && migratedRows.length > 0) {
+          try {
+            const wtx = db.transaction(STORE_NAME, 'readwrite');
+            const wstore = wtx.objectStore(STORE_NAME);
+            for (const mr of migratedRows) {
+              wstore.put(mr);
             }
+          } catch {
+            // ignore write migration errors
           }
         }
         const metas = rows
@@ -188,10 +214,10 @@ export async function saveCustomGlbFile(file: File): Promise<CustomGlbCostumeMet
     wingsRotY: 0,
     wingsRotZ: 0,
     wingsScale: 1,
-    faceLightIntensity: 0,
+    faceLightIntensity: 1,
     faceLightY: 0,
-    faceLightZ: 0,
-    glbBrightness: 1,
+    faceLightZ: -0.8,
+    glbBrightness: 1.5,
     glbContrast: 1,
     glbSaturation: 1,
     glbColorHex: '#ffffff',
@@ -301,10 +327,10 @@ export async function upsertPatchGlbBuffer(params: {
             wingsRotY: 0,
             wingsRotZ: 0,
             wingsScale: 1,
-            faceLightIntensity: 0,
+            faceLightIntensity: 1,
             faceLightY: 0,
-            faceLightZ: 0,
-            glbBrightness: 1,
+            faceLightZ: -0.8,
+            glbBrightness: 1.5,
             glbContrast: 1,
             glbSaturation: 1,
             glbColorHex: '#ffffff',
@@ -346,6 +372,18 @@ export async function ensureSharedGlbBuffer(
   const local = await getCustomGlbBuffer(meta.id);
   if (local) return local;
 
+  if (isNativeApk()) {
+    if (meta.fileName) {
+      const host = (hostHint || loadShaiyaEndpoint().host || '').trim() || '100.100.143.4';
+      const buf = await downloadNativePatchGlb(host, meta.fileName);
+      if (buf && isValidGlbBuffer(buf)) {
+        memoryBufferCache.set(meta.id, buf);
+        return buf;
+      }
+    }
+    return null;
+  }
+
   const tryUrls = [`/api/glb-share/${encodeURIComponent(meta.id)}`];
   if (meta.fileName) {
     const qs = hostHint ? `?host=${encodeURIComponent(hostHint)}` : '';
@@ -357,12 +395,9 @@ export async function ensureSharedGlbBuffer(
       const res = await fetch(url);
       if (!res.ok) continue;
       const buf = await res.arrayBuffer();
-      if (buf.byteLength >= 12) {
-        const dv = new DataView(buf, 0, 4);
-        if (dv.getUint32(0, true) === 0x46546c67) {
-          memoryBufferCache.set(meta.id, buf);
-          return buf;
-        }
+      if (isValidGlbBuffer(buf)) {
+        memoryBufferCache.set(meta.id, buf);
+        return buf;
       }
     } catch {
       // try next URL

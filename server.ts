@@ -106,17 +106,45 @@ async function startServer() {
   const ALLOWED_PATCH_EXT = /\.(glb|gltf|bin|ogg|mp3|wav|png|jpg|jpeg|webp|json|txt|dat|sdata)$/i;
 
   const isSafePatchName = (name: string): boolean =>
-    Boolean(name) &&
+    typeof name === 'string' &&
+    name.trim().length > 0 &&
+    name.length <= 180 &&
+    name !== '.' &&
+    name !== '..' &&
     !name.includes('..') &&
     !name.includes('/') &&
     !name.includes('\\') &&
-    /^[a-zA-Z0-9._-]+$/.test(name);
+    !/[<>:"|?*\x00-\x1f]/.test(name);
 
-  const fetchWithTimeout = async (url: string, timeoutMs = 4500): Promise<Response> => {
+  const normalizeSafePatchRelPath = (rawPath: string): string | null => {
+    if (typeof rawPath !== 'string') return null;
+    const trimmed = rawPath.replace(/^\/+/, '').trim();
+    if (!trimmed || trimmed.includes('..') || trimmed.includes('\\')) return null;
+    const parts = trimmed.split('/').filter((p) => p.length > 0);
+    if (parts.length === 1) {
+      return isSafePatchName(parts[0]) ? parts[0] : null;
+    }
+    if (parts.length === 2 && parts[0].toLowerCase() === 'glb') {
+      return isSafePatchName(parts[1]) ? `glb/${parts[1]}` : null;
+    }
+    return null;
+  };
+
+  const encodeRelPatchUrl = (baseUrl: string, relPath: string): string => {
+    const cleanBase = baseUrl.replace(/\/+$/, '');
+    const encoded = relPath
+      .split('/')
+      .filter((seg) => seg.length > 0)
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
+    return `${cleanBase}/${encoded}`;
+  };
+
+  const fetchWithTimeout = async (url: string, timeoutMs = 4500, init?: RequestInit): Promise<Response> => {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      return await fetch(url, { signal: ctrl.signal });
+      return await fetch(url, { ...init, signal: ctrl.signal });
     } finally {
       clearTimeout(timer);
     }
@@ -124,61 +152,106 @@ async function startServer() {
 
   interface PatchManifestEntry {
     name: string;
+    relPath: string;
     size: number;
     mtime: number;
     source: 'remote' | 'local';
   }
 
+  const parseApachePatchHtml = (html: string, dirPrefix: string): string[] => {
+    const names = new Set<string>();
+    const hrefRe = /href=["']([^"'?#]+)["']/gi;
+    let match: RegExpExecArray | null;
+    while ((match = hrefRe.exec(html)) !== null) {
+      let rawHref = match[1];
+      if (!rawHref) continue;
+      if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawHref)) continue;
+      if (rawHref.startsWith('/')) {
+        if (!rawHref.startsWith(dirPrefix)) continue;
+        rawHref = rawHref.slice(dirPrefix.length);
+      }
+      if (!rawHref || rawHref.endsWith('/') || rawHref === '.' || rawHref.startsWith('..') || rawHref.includes('/')) {
+        continue;
+      }
+      let decoded = rawHref;
+      try {
+        decoded = decodeURIComponent(rawHref);
+      } catch {
+        // keep raw
+      }
+      if (isSafePatchName(decoded) && ALLOWED_PATCH_EXT.test(decoded)) {
+        names.add(decoded);
+      }
+    }
+    return Array.from(names);
+  };
+
   const fetchRemotePatchManifest = async (host: string): Promise<PatchManifestEntry[] | null> => {
     const baseUrl = `http://${host}/shaiya/patch_mobile`;
+    const byRelPath = new Map<string, PatchManifestEntry>();
+    let anyReachable = false;
+
     try {
       const mRes = await fetchWithTimeout(`${baseUrl}/manifest.json`, 2800);
       if (mRes.ok) {
-        const data = (await mRes.json()) as { files?: Array<{ name?: string; size?: number; mtime?: number }> };
+        const data = (await mRes.json()) as {
+          files?: Array<{ name?: string; relPath?: string; size?: number; mtime?: number }>;
+        };
         if (Array.isArray(data?.files)) {
-          return data.files
-            .filter((f) => typeof f.name === 'string' && isSafePatchName(f.name) && ALLOWED_PATCH_EXT.test(f.name))
-            .map((f) => ({
-              name: String(f.name),
+          anyReachable = true;
+          for (const f of data.files) {
+            const candidate = typeof f.relPath === 'string' ? f.relPath : typeof f.name === 'string' ? f.name : '';
+            const relPath = normalizeSafePatchRelPath(candidate);
+            if (!relPath || !ALLOWED_PATCH_EXT.test(relPath)) continue;
+            const name = path.posix.basename(relPath);
+            byRelPath.set(relPath, {
+              name,
+              relPath,
               size: Number(f.size) || 0,
               mtime: Number(f.mtime) || Date.now(),
-              source: 'remote' as const,
-            }));
+              source: 'remote',
+            });
+          }
         }
       }
     } catch {
       // fall through to Apache directory listing
     }
 
-    try {
-      const idxRes = await fetchWithTimeout(`${baseUrl}/`, 3200);
-      if (!idxRes.ok) return null;
-      const html = await idxRes.text();
-      const names = new Set<string>();
-      const hrefRe = /href=["']([^"'?#]+)["']/gi;
-      let match: RegExpExecArray | null;
-      while ((match = hrefRe.exec(html)) !== null) {
-        let rawName = match[1];
-        if (!rawName || rawName.startsWith('/') && rawName.indexOf('/', 1) !== -1) {
-          rawName = rawName.split('/').pop() || '';
-        }
-        try {
-          rawName = decodeURIComponent(rawName);
-        } catch {
-          // keep raw
-        }
-        if (isSafePatchName(rawName) && ALLOWED_PATCH_EXT.test(rawName)) {
-          names.add(rawName);
-        }
+    const scanRemoteDir = async (subDir: '' | 'glb'): Promise<string[]> => {
+      const dirPrefix = subDir ? `/shaiya/patch_mobile/${subDir}/` : '/shaiya/patch_mobile/';
+      const url = subDir ? `${baseUrl}/${subDir}/` : `${baseUrl}/`;
+      try {
+        const idxRes = await fetchWithTimeout(url, 3200);
+        if (!idxRes.ok) return [];
+        anyReachable = true;
+        const html = await idxRes.text();
+        return parseApachePatchHtml(html, dirPrefix);
+      } catch {
+        return [];
       }
-      const out: PatchManifestEntry[] = [];
-      const cappedNames = Array.from(names).slice(0, 64);
+    };
+
+    const [rootNames, glbNames] = await Promise.all([scanRemoteDir(''), scanRemoteDir('glb')]);
+    const discovered: Array<{ name: string; relPath: string }> = [];
+    for (const n of rootNames) {
+      if (!byRelPath.has(n)) discovered.push({ name: n, relPath: n });
+    }
+    for (const n of glbNames) {
+      const relPath = `glb/${n}`;
+      if (!byRelPath.has(relPath)) discovered.push({ name: n, relPath });
+    }
+
+    const capped = discovered.slice(0, 256);
+    const HEAD_BATCH = 8;
+    for (let i = 0; i < capped.length; i += HEAD_BATCH) {
+      const batch = capped.slice(i, i + HEAD_BATCH);
       await Promise.all(
-        cappedNames.map(async (name) => {
+        batch.map(async (item) => {
           let size = 0;
           let mtime = 0;
           try {
-            const hRes = await fetchWithTimeout(`${baseUrl}/${encodeURIComponent(name)}`, 2200);
+            const hRes = await fetchWithTimeout(encodeRelPatchUrl(baseUrl, item.relPath), 2200, { method: 'HEAD' });
             if (hRes.ok) {
               const lenHdr = hRes.headers.get('content-length');
               const lmHdr = hRes.headers.get('last-modified');
@@ -188,37 +261,51 @@ async function startServer() {
           } catch {
             // keep metadata defaults
           }
-          out.push({ name, size, mtime, source: 'remote' });
+          byRelPath.set(item.relPath, {
+            name: item.name,
+            relPath: item.relPath,
+            size,
+            mtime,
+            source: 'remote',
+          });
         })
       );
-      return out.sort((a, b) => a.name.localeCompare(b.name));
-    } catch {
+    }
+
+    if (!anyReachable && byRelPath.size === 0) {
       return null;
     }
+
+    return Array.from(byRelPath.values()).sort((a, b) => a.name.localeCompare(b.name));
   };
 
   app.get('/api/patch-mobile/manifest', async (req, res) => {
     try {
       const host = sanitizeHost(req.query.host);
       const fs = await import('node:fs/promises');
-      const byName = new Map<string, PatchManifestEntry>();
+      const byRelPath = new Map<string, PatchManifestEntry>();
 
       for (const dir of [fallbackPatchDir, patchMobileDir]) {
-        try {
-          const entries = await fs.readdir(dir, { withFileTypes: true });
-          for (const entry of entries) {
-            if (entry.isFile() && isSafePatchName(entry.name) && ALLOWED_PATCH_EXT.test(entry.name)) {
-              const stats = await fs.stat(path.join(dir, entry.name));
-              byName.set(entry.name, {
-                name: entry.name,
-                size: stats.size,
-                mtime: Math.round(stats.mtimeMs),
-                source: 'local',
-              });
+        for (const subDir of ['', 'glb'] as const) {
+          const targetDir = subDir ? path.join(dir, subDir) : dir;
+          try {
+            const entries = await fs.readdir(targetDir, { withFileTypes: true });
+            for (const entry of entries) {
+              if (entry.isFile() && isSafePatchName(entry.name) && ALLOWED_PATCH_EXT.test(entry.name)) {
+                const stats = await fs.stat(path.join(targetDir, entry.name));
+                const relPath = subDir ? `${subDir}/${entry.name}` : entry.name;
+                byRelPath.set(relPath, {
+                  name: entry.name,
+                  relPath,
+                  size: stats.size,
+                  mtime: Math.round(stats.mtimeMs),
+                  source: 'local',
+                });
+              }
             }
+          } catch {
+            // directory does not exist on this host
           }
-        } catch {
-          // directory does not exist on this host
         }
       }
 
@@ -226,65 +313,105 @@ async function startServer() {
       const remoteReachable = remoteFiles !== null;
       if (remoteFiles) {
         for (const rf of remoteFiles) {
-          byName.set(rf.name, rf);
+          byRelPath.set(rf.relPath, rf);
         }
       }
 
+      const files = Array.from(byRelPath.values()).sort((a, b) => a.name.localeCompare(b.name));
       res.json({
         ok: true,
         host,
         remoteReachable,
         remoteUrl: `http://${host}/shaiya/patch_mobile/`,
         directory: remoteReachable ? `http://${host}/shaiya/patch_mobile/` : fallbackPatchDir,
-        files: Array.from(byName.values()),
+        files,
       });
     } catch (err: unknown) {
       res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Manifest error' });
     }
   });
 
-  app.get('/api/patch-mobile/file/:fileName', async (req, res) => {
+  const handlePatchMobileFile = async (req: express.Request, res: express.Response, forceGlbSubdir = false) => {
     try {
       const fileName = path.basename(req.params.fileName || '');
-      if (!isSafePatchName(fileName)) {
+      if (!isSafePatchName(fileName) || !ALLOWED_PATCH_EXT.test(fileName)) {
         res.status(400).json({ ok: false, error: 'Invalid file name' });
         return;
       }
+
       const host = sanitizeHost(req.query.host);
-      try {
-        const rRes = await fetchWithTimeout(
-          `http://${host}/shaiya/patch_mobile/${encodeURIComponent(fileName)}`,
-          12000
-        );
-        if (rRes.ok) {
-          const buf = Buffer.from(await rRes.arrayBuffer());
-          const ctype = fileName.toLowerCase().endsWith('.glb')
-            ? 'model/gltf-binary'
-            : rRes.headers.get('content-type') || 'application/octet-stream';
-          res.setHeader('Content-Type', ctype);
-          res.setHeader('Cache-Control', 'no-cache');
-          res.send(buf);
-          return;
+      const baseUrl = `http://${host}/shaiya/patch_mobile`;
+      const candidates: string[] = [];
+      const pushCandidate = (raw: string | undefined) => {
+        if (!raw) return;
+        const norm = normalizeSafePatchRelPath(raw);
+        if (norm && path.posix.basename(norm) === fileName && !candidates.includes(norm)) {
+          candidates.push(norm);
         }
-      } catch {
-        // fallback to local directories below
+      };
+
+      const rawRelQuery = typeof req.query.relPath === 'string' ? req.query.relPath : undefined;
+      pushCandidate(rawRelQuery);
+      if (forceGlbSubdir || /\.glb$/i.test(fileName)) {
+        pushCandidate(`glb/${fileName}`);
+        pushCandidate(fileName);
+      } else {
+        pushCandidate(fileName);
+        pushCandidate(`glb/${fileName}`);
+      }
+
+      for (const relPath of candidates) {
+        try {
+          const rRes = await fetchWithTimeout(encodeRelPatchUrl(baseUrl, relPath), 15000);
+          if (rRes.ok) {
+            const buf = Buffer.from(await rRes.arrayBuffer());
+            if (/\.glb$/i.test(fileName) && (buf.byteLength < 12 || buf.readUInt32LE(0) !== 0x46546c67)) {
+              continue;
+            }
+            const ctype = fileName.toLowerCase().endsWith('.glb')
+              ? 'model/gltf-binary'
+              : rRes.headers.get('content-type') || 'application/octet-stream';
+            res.setHeader('Content-Type', ctype);
+            res.setHeader('Cache-Control', 'no-cache');
+            res.send(buf);
+            return;
+          }
+        } catch {
+          // try next candidate path or fallback to local directories below
+        }
       }
 
       const fs = await import('node:fs/promises');
       for (const dir of [patchMobileDir, fallbackPatchDir]) {
-        try {
-          const filePath = path.join(dir, fileName);
-          await fs.access(filePath);
-          res.sendFile(filePath);
-          return;
-        } catch {
-          // try next dir
+        const baseResolved = path.resolve(dir);
+        for (const relPath of candidates) {
+          try {
+            const filePath = path.resolve(baseResolved, ...relPath.split('/'));
+            if (!filePath.startsWith(baseResolved + path.sep)) continue;
+            await fs.access(filePath);
+            if (fileName.toLowerCase().endsWith('.glb')) {
+              res.setHeader('Content-Type', 'model/gltf-binary');
+            }
+            res.setHeader('Cache-Control', 'no-cache');
+            res.sendFile(filePath);
+            return;
+          } catch {
+            // try next candidate/dir
+          }
         }
       }
       res.status(404).json({ ok: false, error: 'File not found' });
     } catch {
       res.status(404).json({ ok: false, error: 'File not found' });
     }
+  };
+
+  app.get('/api/patch-mobile/file/glb/:fileName', (req, res) => {
+    void handlePatchMobileFile(req, res, true);
+  });
+
+  app.get('/api/patch-mobile/file/:fileName', (req, res) => {
+    void handlePatchMobileFile(req, res, false);
   });
 
   const sharedGlbs = new Map<string, { meta: Record<string, unknown>; buffer: Buffer }>();

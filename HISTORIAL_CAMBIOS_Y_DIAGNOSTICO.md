@@ -273,79 +273,90 @@ Al inspeccionar directamente los 8 archivos binarios de personajes (`public/shai
 
 ---
 
-## Cambio 18 — Salón de Bodas HD con 532 props interiores, 88 Minimapas Reales, Combate Cuerpo a Cuerpo Sincronizado y Audio/BGM por Zonas
+## Cambio 18 — Fusión GitHub (`2057c2f1`: Cambios 16 y 17) + Estabilidad Android, Cifrado XOR y Diagnóstico `.txt`
 
-### Causa raíz de los problemas detectados
-1. **Mapas 59 y 61 sin Salón de Bodas real ni mobiliario interior**:
-   - Los mapas `59` y `61` apuntaban al santuario genérico (`Jardín de la Diosa` con mobs hostiles), `dungeon_59.bin` solo empaquetaba 37 texturas escaladas a `256x256` sin canales de transparencia `RGBA4444` (ventanales/barandillas/flores opacas o grises) y faltaba por completo `objects2_59.bin` / `objects2_61.bin` con el mobiliario interior de `59.wld`.
-2. **Minimapas faltantes, orientación invertida y fallo previo en terrenos**:
-   - Solo 11 mazmorras mostraban `minimap_d_{id}.png`; el resto de campos y mazmorras mostraba minimapas procedurales o invertidos respecto al origen top-left/bottom-left de los `.tga` reales de Shaiya PC (`0x00` vs `0x08`).
-   - En un intento anterior fallido en `terrainLoader.ts`, una referencia a `mapId` inexistente dentro de `loadShaiyaTerrain` (donde el identificador se llama `requestedId`) lanzó `ReferenceError` e impidió renderizar texturas de terreno.
-3. **Golpes cuerpo a cuerpo lejanos y desincronizados + audio mezclado**:
-   - En combate melee (`ShaiyaWorldCanvas.tsx`), el rango efectivo permitía conectar golpes desde demasiado lejos, el paso de acercamiento (`0.85`) se detenía antes de alcanzar el cuerpo del objetivo, y el daño/VFX disparaba en el frame `0` antes del movimiento del arma.
-   - `sfx.ts` reproducía `ui_etainbless01` al curar, `ui_pay001` al beber pociones y dejaba viento/aves sonando dentro de mazmorras mientras casi todos los mapas caían en 3 pistas BGM fijas.
-
-### Solución aplicada
-1. **Salón de Bodas real y en alta definición (`public/shaiya/dungeon_59.bin`, `dungeon_61.bin`, `objects2_59.bin`, `objects2_61.bin`)**:
-   - Reempaquetadas las 37 texturas de `EV_wedding.dg` directamente desde los `.dds` originales (`512x512` en fachadas principales y vitrales, `256x256` en suelos/muros secundarios) con soporte de corte alfa **`fmt = 1` (`RGBA4444`)** en `EV_wedding_handrail`, `F_V1_Itemshop08` y `r2_tree_marshes35` (`7.4 MB`, `2,307` triángulos de colisión).
-   - Compilados desde `59.wld` + 34 `.SMOD` + 30 `.dds` los **`objects2_59.bin` y `objects2_61.bin`** (`5.97 MB`) con todas las **532 instancias interiores** centradas `(-26.681320, 0, -35.071976)`: sillas, mesas, altar, globos, árboles ceremoniales, 4 cuadros de boda (`512x512`), cortinas, encajes y flores con alpha cutout `RGBA4444`.
-   - `src/shaiya/dungeonLoader.ts`, `gatekeeperData.ts`, `npcPortalData.ts`, `spawnLoader.ts` y `src/i18n/gameEntities.ts`: renombrados Mapas `59` y `61` a **`Salón de Bodas (Luz)`** / **`Salón de Bodas (Furia)`**, `hHalf = 48`, spawn y portales/NPCs ubicados dentro de la capilla (`z = -20..-32`), añadidos `59, 61` a `SAFE_NO_MOB_MAPS` (zona social sin monstruos hostiles) y música `bgm_wedding`.
-2. **88 Minimapas reales orientados para Campos y Mazmorras (`public/shaiya/minimaps/`, `src/shaiya/realMinimaps.ts`, `terrainLoader.ts`, `dungeonLoader.ts`, `gatekeeperData.ts`, `worldCatalogData.ts`)**:
-   - Extraídos los 97 minimapas reales desde `interface/MiniMap` de Drive: los **78 `.tga` `0x00`** (mazmorras, incluidos los 11 `minimap_d_*.png` base) volteados verticalmente (`ffmpeg -vf vflip`) y los **19 `.tga` `0x08`** (campos) conservados sin voltear, eliminando `.tga` temporales y duplicados redundantes.
-   - Creado `src/shaiya/realMinimaps.ts` (`REAL_MINIMAP_IDS` con 88 IDs numéricos y `getRealMinimapUrl(mapId)`).
-   - Integrado de forma segura usando **`requestedId`** en `loadShaiyaTerrain` y `mapId` en `buildProceduralTerrain` / `loadShaiyaDungeon` / mazmorras procedurales sin tocar los buffers ni shaders de texturas de terreno, y sincronizado `hasMinimapPng` en `gatekeeperData.ts` y `worldCatalogData.ts`.
-   - Alineada la proyección vertical (`imgY`) y marcadores en `src/components/MinimapWidget.tsx` junto con el indicador `ServerStatusButton` en `src/components/HudStatusBars.tsx`.
-3. **Distancia y timing realista de combate cuerpo a cuerpo (`src/game/ShaiyaWorldCanvas.tsx`)**:
-   - Ajustados `effectiveRange` (mobs) y `maxRange` (PvP) a distancia física de contacto cuerpo a cuerpo (`1.25–2.10 m`), paso de aproximación reducido a `0.68`, y nueva cola **`pendingMeleeHits`** (`+140 ms`) para aplicar impacto `.EFT`, daño, números flotantes y `playHitImpact` exactamente en el clímax del tajo del arma.
-4. **Audio, SFX separados y BGM por zona (`public/shaiya/sound/`, `src/audio/sfx.ts`, `src/App.tsx`, `src/game/ShaiyaWorldCanvas.tsx`)**:
-   - Descargados y convertidos a `.ogg` (`ef_dmg_heal01.ogg`, `ch_potion01.ogg` y **32 pistas `Music/*.ogg`**: `bgm_wedding`, `bgm_town02..09`, `BGM_deatheatertown`, `bgm_begin01`, `bgm_dung01..03`, `bgm_frt01..02`, `bgm_battle02..03`, `bgm_goddess01`, `bgm_pantanassa`, `bgm_Theodores`, `Caelumchakra_1F/2F`, `BGM_WorldCupEvent`, etc.).
-   - Separados `playHeal()` (`ef_dmg_heal01.ogg`), `playGoddessBlessing()` (`ui_etainbless01.ogg`), `playPotion()` (`ch_potion01.ogg`) y `playPurchase()` (`ui_pay001.ogg` en tienda NPC y WebMall).
-   - Implementado `getTrackForMap` + `updateMusicZone` activo en todos los mapas y `setEnvironmentKind('dungeon')` para silenciar viento/pájaros exteriores dentro de mazmorras y el Salón de Bodas.
+### Causa raíz resuelta
+1. **Visibilidad de jugadores remotos en mapa (`0x0201 -> Estado 4 -> 0x0303` + `XorTableCipher`)**:
+   - Sincronizada la secuencia estricta de entrada al mundo (`2400 ms` en Estado 3, único `0x0201`, confirmación de Estado 4 y cola `pendingShapeIds` para `0x0303` + parser EP5 offset `43`) desde `main`.
+   - Corregido el desplazamiento de +2 bytes en `ShaiyaTcpPlugin.java` (`XorTableCipher.process` usa `body.length`, no `body.length + 2`) para descifrar correctamente los paquetes bajo RX XOR (`0x010B`) como `0x0303`, `0x0201` y `0x0501` sin desalinear bytes ni provocar caídas.
+2. **Estabilidad TCP en Android y consumo real de pociones**:
+   - Conservados `PARTIAL_WAKE_LOCK` + `WifiLock` (`MainActivity.java`), cola FIFO AES-CTR, búfer circular forense de 200 paquetes con volcado al desconectar y heartbeat nativo de 45s en `ShaiyaTcpPlugin.java` (evitando duplicar el temporizador en JS cuando `nativeGameManaged === true`).
+   - Prioridad de pociones reales del servidor (`bag 1..5`, `potion_hp`/`potion_mp`/`potion_sp`), conteo acumulado en HUD/auto-combate y envío del byte `motion` (`0=IDLE`, `1=RUN`) en `0x0501`.
+   - Exportación diagnóstica `.txt` accesible tanto desde la pantalla de error/login como desde **Opciones -> Diagnóstico de Red (.txt)** dentro del mundo (`shaiyaLog.ts` con captura global de errores JS y sin eco duplicado hacia el log nativo).
 
 ---
 
-## Cambio 19 — Remapeo anatómico de trajes, actualizador `patch_mobile`, trajes `.GLB` multijugador, barras rápidas separadas y comandos GM
+---
 
-### Causa raíz detectada
-1. **Distorsión en trajes Shaiya multi-esqueleto y `.GLB`**:
-   - Los trajes/armaduras DLC o con prefijo de respaldo distinto al esqueleto del personaje (`humf` sobre `elmm`, `dewf`, `vimm`, etc.) aplicaban matrices `invBind` directamente sobre huesos distintos, deformando extremidades y torso.
-   - En `.GLB` (`glbCostumeLoader.ts`), usar el antebrazo (`forearm`) como respaldo cuando no existía hueso `hand` causaba estiramientos y rotaciones antiparalelas (`dot < -0.995`) al alinear extremidades.
-2. **Falta de sincronización `patch_mobile` y visibilidad `.GLB` multijugador**:
-   - El cliente no consultaba `/shaiya/patch_mobile` del servidor XAMPP ni compartía los metadatos/binarios `.GLB` entre jugadores conectados.
-3. **Barras rápidas y comandos GM**:
-   - Las pociones estaban incrustadas dentro de `SkillHotbar` sin tecla/poción `SP (C)` independiente ni barra de cambio rápido de 4 huecos con intercambio automático.
-   - Varios comandos GM (`/set`, `/item`, `/give`, `/move`, `/warp`, `/tp`, `/heal`, `/nt`, `/cmds`, o comandos sin argumentos) no se reconocían o se filtraban al chat público.
+## Cambio 19 — Fix de Trajes .GLB (16 Esqueletos), Servidor/Actualizador Apache (APK y Web), Barras Rápidas Flotantes y Luz Facial
+
+Para la especificación técnica completa y detallada de estos fixes, consultar:  
+👉 **`DOCUMENTACION_FIXES_TRAJES_GLB_SERVER_Y_BARRAS.md`**
+
+### Resumen de componentes actualizados:
+1. **Fix de Huesos y Extremidades en Trajes 3D (.GLB)**:
+   - Eliminación del retorcido de piernas, brazos y torsos mediante corrección matemática de rolls y matrices en los 16 esqueletos de Shaiya.
+   - Ocultación dinámica de armaduras base para evitar *z-fighting*.
+2. **Actualizador GLB y Servidor Apache / APK**:
+   - `src/shaiya/patchMobileNative.ts`: bypass nativo con `CapacitorHttp` contra Apache (`http://<ip>/shaiya/patch_mobile/`), eliminando errores de CORS y evitando la respuesta HTML de `localhost` en la WebView.
+   - Soporte para nombres con espacios (ej. `aliena santa .glb`).
+   - Re-descarga automática de trajes `.GLB` si faltan en IndexedDB.
+   - `build:apk` con script auto-destructible de Service Workers para limpiar caché residual en Android.
+3. **Barras de Acción Rápidas (Cambio y Pociones)**:
+   - Arrastre libre por pantalla (`ElementSwapBar` y `QuickPotionsBar`) con límites automáticos para no salirse del viewport.
+   - Giro horizontal / vertical (`Columns2` / `Rows2`), botón de bloqueo (`Lock`) y botón de reset (`RotateCcw`).
+   - Selector de 4 u 8 ranuras (`+4`/`8` y botón `+`/`–`) organizadas en 2 filas de 4 o 2 columnas de 4.
+4. **Iluminación por Defecto y Deslizadores Ultrafinos**:
+   - `faceLightIntensity: 1.0`, `glbBrightness: 1.50`, `faceLightZ: -0.80`.
+   - Pasos de deslizador ultrafinos (`0.005`/`0.002`) y botones `–` / `+` dedicados para cada parámetro.
+
+---
+
+## Cambio 20 — Fix de Duelos y Muertes en ps_game (`0x2401`..`0x2409`), Botón de Batallas y Cuenta Atrás Sincronizada
+
+Para la especificación técnica completa y logs de paquetes, consultar:  
+👉 **`GUIA_MUERTES_Y_DUELOS_PS_GAME.md`**
+
+### Causa raíz
+1. **Opcodes incorrectos de montura en lugar de duelos:** La aplicación enviaba `0x021C`..`0x0220` (rutinas de montaje de acompañante) en lugar de la familia oficial de duelos de Shaiya `0x2401`..`0x240C`.
+2. **Código de respuesta invertido:** El servidor `ps_game` espera `1 = Aceptar` y `0 = Rechazar`; el cliente enviaba los valores invertidos (`0` al aceptar).
+3. **Aborto de duelo por falta de confirmación "Listo" (`0x2408` con códigos 2 y 3):** Solo el jugador retador enviaba `0x2409` ("Listo") al recibir la aceptación, mientras que el retado nunca lo emitía, provocando que `ps_game` cancelase el duelo a los ~1s.
+4. **Falso aborto en `0x2408` con `code = 0` y pérdida de rival en el botón de batalla:** `ps_game` envía `0x2408` con `code = 0` justo antes de `0x2403`; al tratarlo como aborto y no conservar `duelOpponentCharId` en el retado, `activeDuelOpponentId` quedaba nulo y el botón **`⚔ Atacar`** permanecía bloqueado contra jugadores del mismo bando.
+5. **Anuncio prematuro de inicio y expiración desalineada:** La interfaz mostraba "Duelo activo" y *"¡El duelo ha comenzado!"* al aceptar antes de `0x2403`, y mantenía bloqueado el botón de invitación 30s cuando el servidor expira a los 10s.
 
 ### Solución aplicada
-1. **Corrección de distorsión en trajes (`src/shaiya/chrLoader.ts`, `cosmetics3d.ts`, `glbCostumeLoader.ts`, `ShaiyaWorldCanvas.tsx`, `CharacterPedestalPreview.tsx`)**:
-   - `getCostumeArmorSpec()` devuelve `sourcePrefix`; `evaluateModelIdleWorld()` + `remapArmorPartToModel()` remapean vértices, normales e `invBind` desde el esqueleto origen al esqueleto destino cuando difieren.
-   - `glbCostumeLoader.ts`: elimina el respaldo de antebrazo como mano (`handPosXBone`/`handNegXBone`) y añade guardia antiparalela ortogonal en `alignLimbBone()`.
-2. **Actualizador desde servidor `patch_mobile` (`server.ts`, `src/shaiya/patchMobileUpdater.ts`, `src/shaiya/glbCostumeStore.ts`, `src/components/GameWindows.tsx`)**:
-   - Endpoints `/api/patch-mobile/manifest` y `/api/patch-mobile/file/:fileName` (proxy directo a `http://<host>/shaiya/patch_mobile/` con respaldo local `C:\xampp\htdocs\shaiya\patch_mobile` y `./public/patch_mobile`).
-   - `syncPatchMobileFromServer()` descarga e indexa nuevos `.glb` en IndexedDB y mapas/audio/datos en Cache Storage (`shaiya-patch-mobile-v1`), con sincronización automática al iniciar sesión y botón manual en **Mall `.GLB`** y **Opciones**.
-3. **Trajes `.GLB` visibles entre jugadores (`server.ts`, `src/types/pvp.ts`, `src/net/pvpClient.ts`, `ShaiyaWorldCanvas.tsx`, `src/App.tsx`)**:
-   - Subida compartida vía `POST /api/glb-share` / descarga vía `GET /api/glb-share/:id`, campo `costumeGlbMeta` en `PlayerNetState`, eventos WebSocket `join` y `appearance_update` -> `player_updated`, y renderizado `GlbCostumeInstance` por frame sobre jugadores remotos.
-4. **Barra de pociones separada + Barra de 4 huecos de cambio rápido (`src/components/QuickActionBars.tsx`, `SkillHotbar.tsx`, `npcPortalData.ts`, `shaiyaClient.ts`, `src/App.tsx`)**:
-   - Retirados los botones incrustados `Z/X` de `SkillHotbar`.
-   - `QuickPotionsBar` (`HP (Z)`, `MP (X)`, `SP (C)`, arrastrable y bloqueable) y `ElementSwapBar` (4 huecos para armas/pecho/escudos/trajes clásicos y **trajes `.GLB`** con botón `✎`, botones directos de **Cargar `.GLB`** / **Patch**, menú emergente anclado encima de la barra en móvil y swap atómico entre equipo, trajes clásicos y `.GLB`) colocadas sobre el botón de **Montura ON/OFF**.
-   - Añadida `Poción de Resistencia SP` al inventario inicial, catálogo de tienda (`shop_sp_pot`) y mapeo `type === 25` de servidor (`shaiyaClient.ts`).
-5. **Comandos GM reparados (`src/App.tsx`)**:
-   - Soporte completo para `/xset`/`/set`, `/xgetitem`/`/getitem`/`/item`/`/give`, `/cmove`/`/move`/`/warp`, `/bmove`/`/tp`, `/xcure`/`/heal`, `/notice`/`/nt`, `/gmnotice`, `/asummon`, `/xcall`, `/pvpon`, `/pvpoff`, `/iclear`, `/eclear`, `/watch`, `/kick`, `/xban`, `/aban`, `/gmhelp`/`/cmds`/`/help`, normalización de prefijo `[GM]` al apuntarse a sí mismo y bloqueo de fugas `/` al chat público.
+1. **`src/net/shaiyaClient.ts`**:
+   - Constantes actualizadas: `OP_DUEL_INVITE = 0x2401`, `OP_DUEL_RESPONSE = 0x2402`, `OP_DUEL_START = 0x2403`, `OP_DUEL_RESULT = 0x2405`, `OP_DUEL_END = 0x2406`, `OP_DUEL_WINDOW = 0x2407`, `OP_DUEL_ABORT = 0x2408`, `OP_DUEL_READY = 0x2409`.
+   - `respondDuelInvite(accept)`: envía `[accept ? 1 : 0]`.
+   - `sendDuelReady()`: método público para enviar `0x2409`.
+   - Manejador de **`OP_DUEL_WINDOW` (`0x2407`)**: llama a `this.sendDuelReady()` en ambos lados (retador y retado).
+   - Manejador de **`OP_DUEL_RESPONSE` (`0x2402`)**: `code === 1` es aceptado, otros códigos (`0`, `2`, `4`) marcan rechazo y limpian el estado sin enviar `0x2409` duplicado.
+   - Manejador de **`OP_DUEL_ABORT` (`0x2408`)**: ignora `code === 0` (solo log con traza hex) y solo aborta con códigos distintos de cero.
+   - Seguimiento persistente de `duelOpponentCharId` / `duelOpponentName` desde `0x2401` en ambos jugadores, limpieza en rechazo/fin/desconexión/`returnToCharacterSelect`, y manejo de resultado final en **`OP_DUEL_RESULT` (`0x2405`)**.
+2. **`src/App.tsx`**:
+   - Aceptar duelo (`srv-`) envía `0x2402` (`1`), selecciona al retador y espera `0x2403` para iniciar la cuenta atrás de 5s sin activar el combate antes de tiempo.
+   - `useEffect` dedicado ejecuta la cuenta atrás 5..0s y al llegar a 0 activa el duelo, habilita **`⚔ Atacar`** en el HUD y `ShaiyaWorldCanvas`, reproduce `sfx.playLevelUp()` y anuncia *"⚔ ¡El duelo ha comenzado!"* sin duplicados.
+   - Tiempo de expiración alineado a ~10s, validación de estado vivo y regla de bandos (`mapId 39/40` para facciones opuestas) en `dispatchDuelInvite`, y cartel de Victoria/Derrota al recibir `0x2405`.
 
 ---
 
 ## Parte 4 — Comandos para compilar Web y APK Android
+
 
 ```bash
 # 1. Validar TypeScript y construir bundle web
 npm run lint
 npm run build
 
-# 2. Sincronizar dist/ y plugins con el proyecto Android
+# 2. Modo específico APK (limpieza de Service Worker en WebView)
+npm run build:apk
+
+# 3. Sincronizar dist/ y plugins con el proyecto Android
 npm run android:sync
 
-# 3. Generar APK Debug (android/app/build/outputs/apk/debug/app-debug.apk)
+# 4. Generar APK Debug (android/app/build/outputs/apk/debug/app-debug.apk)
 npm run android:apk
 ```
 *(En GitHub Actions también se genera automáticamente mediante `.github/workflows/android-apk.yml`).*
+
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import {
+  armorPartNeedsRemap,
   ArmorSlotId,
   ArmorSlots,
   ChrEntityInstance,
@@ -346,13 +347,15 @@ export const CharacterPedestalPreview: React.FC<CharacterPedestalPreviewProps> =
           mountRes?.model.dispose();
           return;
         }
-        const remapIfNeeded = (part: typeof upperRaw) =>
-          part && srcMdl && costumeSpec ? remapArmorPartToModel(part, srcMdl, mdl) : part;
-        const upper = remapIfNeeded(upperRaw);
-        const lower = remapIfNeeded(lowerRaw);
-        const hand = remapIfNeeded(handRaw);
-        const foot = remapIfNeeded(footRaw);
-        const helmet = remapIfNeeded(helmetRaw);
+        const remapIfNeeded = (part: typeof upperRaw, isCostumeSlot: boolean) =>
+          part && ((srcMdl && isCostumeSlot) || armorPartNeedsRemap(part, mdl))
+            ? remapArmorPartToModel(part, isCostumeSlot ? srcMdl : null, mdl)
+            : part;
+        const upper = remapIfNeeded(upperRaw, Boolean(costumeSpec?.slots.upper));
+        const lower = remapIfNeeded(lowerRaw, Boolean(costumeSpec?.slots.lower));
+        const hand = remapIfNeeded(handRaw, Boolean(costumeSpec?.slots.hand));
+        const foot = remapIfNeeded(footRaw, Boolean(costumeSpec?.slots.foot));
+        const helmet = remapIfNeeded(helmetRaw, Boolean(costumeSpec?.slots.helmet));
         srcMdl?.dispose();
 
         modelData = mdl;
