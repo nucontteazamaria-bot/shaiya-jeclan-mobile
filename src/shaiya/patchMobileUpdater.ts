@@ -77,13 +77,19 @@ export async function syncPatchMobileFromServer(
       if (!manRes.ok) {
         throw new Error(`HTTP ${manRes.status}`);
       }
-      const manData = (await manRes.json()) as {
+      const manText = await manRes.text();
+      let manData: {
         ok: boolean;
         host?: string;
         remoteReachable?: boolean;
         files?: PatchMobileFileEntry[];
         error?: string;
       };
+      try {
+        manData = JSON.parse(manText);
+      } catch {
+        throw new Error(`Respuesta no válida del servidor (no es JSON): ${manText.substring(0, 80)}`);
+      }
       if (!manData.ok) {
         throw new Error(manData.error || 'Error leyendo patch_mobile');
       }

@@ -1,5 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
@@ -101,362 +103,372 @@ async function startServer() {
     });
   });
 
-  const patchMobileDir = 'C:\\xampp\\htdocs\\shaiya\\patch_mobile';
-  const fallbackPatchDir = path.resolve(__dirname, 'public', 'patch_mobile');
-  const ALLOWED_PATCH_EXT = /\.(glb|gltf|bin|ogg|mp3|wav|png|jpg|jpeg|webp|json|txt|dat|sdata)$/i;
+  // ---- Mobile Patch Updater (XAMPP /shaiya/patch_mobile + local fallback) ----
+  const DEFAULT_PATCH_BASE_URL = (
+    process.env.VITE_SHAIYA_PATCH_URL || `http://${DEFAULT_SHAIYA_HOST}/shaiya/patch_mobile`
+  )
+    .trim()
+    .replace(/\/+$/, '');
 
-  const isSafePatchName = (name: string): boolean =>
-    typeof name === 'string' &&
-    name.trim().length > 0 &&
-    name.length <= 180 &&
-    name !== '.' &&
-    name !== '..' &&
-    !name.includes('..') &&
-    !name.includes('/') &&
-    !name.includes('\\') &&
-    !/[<>:"|?*\x00-\x1f]/.test(name);
-
-  const normalizeSafePatchRelPath = (rawPath: string): string | null => {
-    if (typeof rawPath !== 'string') return null;
-    const trimmed = rawPath.replace(/^\/+/, '').trim();
-    if (!trimmed || trimmed.includes('..') || trimmed.includes('\\')) return null;
-    const parts = trimmed.split('/').filter((p) => p.length > 0);
-    if (parts.length === 1) {
-      return isSafePatchName(parts[0]) ? parts[0] : null;
+  function sanitizePatchBaseUrl(raw: unknown): string {
+    const s = typeof raw === 'string' ? raw.trim() : '';
+    if (!s) return DEFAULT_PATCH_BASE_URL;
+    try {
+      const parsed = new URL(s);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return DEFAULT_PATCH_BASE_URL;
+      }
+      return parsed.toString().replace(/\/+$/, '');
+    } catch {
+      return DEFAULT_PATCH_BASE_URL;
     }
-    if (parts.length === 2 && parts[0].toLowerCase() === 'glb') {
-      return isSafePatchName(parts[1]) ? `glb/${parts[1]}` : null;
-    }
-    return null;
-  };
+  }
 
-  const encodeRelPatchUrl = (baseUrl: string, relPath: string): string => {
-    const cleanBase = baseUrl.replace(/\/+$/, '');
-    const encoded = relPath
+  function classifyPatchFile(filePath: string): 'glb' | 'map' | 'audio' | 'asset' {
+    const lower = filePath.toLowerCase();
+    if (lower.endsWith('.glb') || lower.endsWith('.gltf')) return 'glb';
+    if (lower.endsWith('.mp3') || lower.endsWith('.ogg') || lower.endsWith('.wav') || lower.endsWith('.m4a')) {
+      return 'audio';
+    }
+    if (
+      lower.endsWith('.svmap') ||
+      lower.endsWith('.wld') ||
+      lower.endsWith('.obj') ||
+      lower.endsWith('.mtl') ||
+      lower.includes('maps/') ||
+      lower.includes('world/')
+    ) {
+      return 'map';
+    }
+    return 'asset';
+  }
+
+  function encodePatchPathSegments(relPath: string): string {
+    return relPath
+      .replace(/\\/g, '/')
+      .replace(/^\/+/, '')
       .split('/')
-      .filter((seg) => seg.length > 0)
+      .filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..')
       .map((seg) => encodeURIComponent(seg))
       .join('/');
-    return `${cleanBase}/${encoded}`;
-  };
+  }
 
-  const fetchWithTimeout = async (url: string, timeoutMs = 4500, init?: RequestInit): Promise<Response> => {
+  function parseHttpDirectoryLinks(html: string, baseUrl: string, currentSubDir = ''): string[] {
+    const links: string[] = [];
+    const seen = new Set<string>();
+    let basePathname = '';
+    try {
+      basePathname = new URL(baseUrl).pathname.replace(/\/+$/, '');
+    } catch {
+      basePathname = '';
+    }
+    const cleanSub = currentSubDir.replace(/^\/+|\/+$/g, '');
+    const currentDirPathname = cleanSub ? `${basePathname}/${cleanSub}/` : `${basePathname}/`;
+
+    const regex = /href\s*=\s*["']([^"']+)["']/gi;
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(html)) !== null) {
+      const rawHref = m[1].replace(/[\r\n]/g, '');
+      if (
+        !rawHref ||
+        rawHref.startsWith('?') ||
+        rawHref.startsWith('#') ||
+        rawHref === './' ||
+        rawHref === '../' ||
+        rawHref === '/' ||
+        /^(https?:|mailto:|javascript:|data:)/i.test(rawHref)
+      ) {
+        continue;
+      }
+
+      const noQuery = rawHref.split('?')[0].split('#')[0];
+      if (!noQuery || noQuery === '../' || noQuery === './' || noQuery === '/') continue;
+
+      let decoded = noQuery;
+      try {
+        decoded = decodeURIComponent(noQuery);
+      } catch {
+        decoded = noQuery;
+      }
+
+      let relative = decoded;
+      if (decoded.startsWith('/')) {
+        if (basePathname && decoded.startsWith(currentDirPathname)) {
+          relative = decoded.slice(currentDirPathname.length);
+        } else if (basePathname && decoded.startsWith(`${basePathname}/`)) {
+          relative = decoded.slice(basePathname.length + 1);
+        } else {
+          continue;
+        }
+      }
+
+      relative = relative.replace(/^\/+/, '');
+      if (!relative || relative === '.' || relative === '..' || relative.includes('../')) {
+        continue;
+      }
+      if (!seen.has(relative)) {
+        seen.add(relative);
+        links.push(relative);
+      }
+    }
+    return links;
+  }
+
+  async function scanLocalPatchDir(): Promise<Array<{ path: string; fileName: string; kind: 'glb' | 'map' | 'audio' | 'asset'; sizeBytes: number; version: string }>> {
+    const localRoot = path.resolve(__dirname, 'public', 'shaiya', 'patch_mobile');
+    const out: Array<{ path: string; fileName: string; kind: 'glb' | 'map' | 'audio' | 'asset'; sizeBytes: number; version: string }> = [];
+    async function walk(dir: string, prefix = '') {
+      let entries;
+      try {
+        entries = await fs.readdir(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const ent of entries) {
+        if (ent.name.startsWith('.')) continue;
+        const full = path.join(dir, ent.name);
+        const rel = prefix ? `${prefix}/${ent.name}` : ent.name;
+        if (ent.isDirectory()) {
+          await walk(full, rel);
+        } else if (ent.isFile()) {
+          try {
+            const st = await fs.stat(full);
+            out.push({
+              path: rel,
+              fileName: ent.name,
+              kind: classifyPatchFile(rel),
+              sizeBytes: st.size,
+              version: `local_${st.size}_${Math.round(st.mtimeMs)}`,
+            });
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+    await walk(localRoot);
+    return out;
+  }
+
+  async function fetchWithTimeout(url: string, timeoutMs = 4500): Promise<Response> {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      return await fetch(url, { ...init, signal: ctrl.signal });
+      return await fetch(url, { signal: ctrl.signal, redirect: 'follow' });
     } finally {
       clearTimeout(timer);
     }
-  };
-
-  interface PatchManifestEntry {
-    name: string;
-    relPath: string;
-    size: number;
-    mtime: number;
-    source: 'remote' | 'local';
   }
 
-  const parseApachePatchHtml = (html: string, dirPrefix: string): string[] => {
-    const names = new Set<string>();
-    const hrefRe = /href=["']([^"'?#]+)["']/gi;
-    let match: RegExpExecArray | null;
-    while ((match = hrefRe.exec(html)) !== null) {
-      let rawHref = match[1];
-      if (!rawHref) continue;
-      if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawHref)) continue;
-      if (rawHref.startsWith('/')) {
-        if (!rawHref.startsWith(dirPrefix)) continue;
-        rawHref = rawHref.slice(dirPrefix.length);
-      }
-      if (!rawHref || rawHref.endsWith('/') || rawHref === '.' || rawHref.startsWith('..') || rawHref.includes('/')) {
-        continue;
-      }
-      let decoded = rawHref;
-      try {
-        decoded = decodeURIComponent(rawHref);
-      } catch {
-        // keep raw
-      }
-      if (isSafePatchName(decoded) && ALLOWED_PATCH_EXT.test(decoded)) {
-        names.add(decoded);
-      }
+  const handlePatchManifest = async (req: express.Request, res: express.Response) => {
+    const baseUrl = sanitizePatchBaseUrl(req.query.baseUrl);
+    const localFiles = await scanLocalPatchDir();
+    const mergedMap = new Map<string, { path: string; fileName: string; kind: 'glb' | 'map' | 'audio' | 'asset'; sizeBytes?: number; version?: string }>();
+    for (const lf of localFiles) {
+      mergedMap.set(lf.path, lf);
     }
-    return Array.from(names);
-  };
 
-  const fetchRemotePatchManifest = async (host: string): Promise<PatchManifestEntry[] | null> => {
-    const baseUrl = `http://${host}/shaiya/patch_mobile`;
-    const byRelPath = new Map<string, PatchManifestEntry>();
-    let anyReachable = false;
+    let remoteSource = '';
+    let remoteError = '';
 
+    // 1. Try patch_manifest.json on XAMPP server
     try {
-      const mRes = await fetchWithTimeout(`${baseUrl}/manifest.json`, 2800);
+      const mRes = await fetchWithTimeout(`${baseUrl}/patch_manifest.json`, 3500);
       if (mRes.ok) {
-        const data = (await mRes.json()) as {
-          files?: Array<{ name?: string; relPath?: string; size?: number; mtime?: number }>;
-        };
-        if (Array.isArray(data?.files)) {
-          anyReachable = true;
-          for (const f of data.files) {
-            const candidate = typeof f.relPath === 'string' ? f.relPath : typeof f.name === 'string' ? f.name : '';
-            const relPath = normalizeSafePatchRelPath(candidate);
-            if (!relPath || !ALLOWED_PATCH_EXT.test(relPath)) continue;
-            const name = path.posix.basename(relPath);
-            byRelPath.set(relPath, {
-              name,
-              relPath,
-              size: Number(f.size) || 0,
-              mtime: Number(f.mtime) || Date.now(),
-              source: 'remote',
-            });
-          }
+        const json = (await mRes.json()) as { version?: string; files?: Array<Record<string, unknown> | string> };
+        const rawList = Array.isArray(json.files) ? json.files : Array.isArray(json) ? (json as Array<Record<string, unknown> | string>) : [];
+        for (const item of rawList) {
+          const p = typeof item === 'string' ? item : String(item?.path || item?.fileName || '');
+          const clean = p.replace(/\\/g, '/').replace(/^\/+/, '');
+          if (!clean || clean.includes('..')) continue;
+          const fileName = clean.split('/').pop() || clean;
+          const rawKind = typeof item === 'object' ? item?.kind : undefined;
+          const kind =
+            rawKind === 'glb' || rawKind === 'map' || rawKind === 'audio' || rawKind === 'asset'
+              ? rawKind
+              : classifyPatchFile(clean);
+          mergedMap.set(clean, {
+            path: clean,
+            fileName,
+            kind,
+            sizeBytes: typeof item === 'object' && typeof item?.sizeBytes === 'number' ? item.sizeBytes : undefined,
+            version:
+              typeof item === 'object' && typeof item?.version === 'string'
+                ? item.version
+                : typeof json.version === 'string'
+                  ? json.version
+                  : undefined,
+          });
         }
+        remoteSource = 'remote-manifest';
       }
     } catch {
-      // fall through to Apache directory listing
+      // fall through to Apache autoindex scan
     }
 
-    const scanRemoteDir = async (subDir: '' | 'glb'): Promise<string[]> => {
-      const dirPrefix = subDir ? `/shaiya/patch_mobile/${subDir}/` : '/shaiya/patch_mobile/';
-      const url = subDir ? `${baseUrl}/${subDir}/` : `${baseUrl}/`;
-      try {
-        const idxRes = await fetchWithTimeout(url, 3200);
-        if (!idxRes.ok) return [];
-        anyReachable = true;
-        const html = await idxRes.text();
-        return parseApachePatchHtml(html, dirPrefix);
-      } catch {
-        return [];
-      }
-    };
-
-    const [rootNames, glbNames] = await Promise.all([scanRemoteDir(''), scanRemoteDir('glb')]);
-    const discovered: Array<{ name: string; relPath: string }> = [];
-    for (const n of rootNames) {
-      if (!byRelPath.has(n)) discovered.push({ name: n, relPath: n });
-    }
-    for (const n of glbNames) {
-      const relPath = `glb/${n}`;
-      if (!byRelPath.has(relPath)) discovered.push({ name: n, relPath });
-    }
-
-    const capped = discovered.slice(0, 256);
-    const HEAD_BATCH = 8;
-    for (let i = 0; i < capped.length; i += HEAD_BATCH) {
-      const batch = capped.slice(i, i + HEAD_BATCH);
-      await Promise.all(
-        batch.map(async (item) => {
-          let size = 0;
-          let mtime = 0;
-          try {
-            const hRes = await fetchWithTimeout(encodeRelPatchUrl(baseUrl, item.relPath), 2200, { method: 'HEAD' });
-            if (hRes.ok) {
-              const lenHdr = hRes.headers.get('content-length');
-              const lmHdr = hRes.headers.get('last-modified');
-              size = lenHdr ? Number(lenHdr) || 0 : 0;
-              mtime = lmHdr ? Date.parse(lmHdr) || 0 : 0;
-            }
-          } catch {
-            // keep metadata defaults
-          }
-          byRelPath.set(item.relPath, {
-            name: item.name,
-            relPath: item.relPath,
-            size,
-            mtime,
-            source: 'remote',
-          });
-        })
-      );
-    }
-
-    if (!anyReachable && byRelPath.size === 0) {
-      return null;
-    }
-
-    return Array.from(byRelPath.values()).sort((a, b) => a.name.localeCompare(b.name));
-  };
-
-  app.get('/api/patch-mobile/manifest', async (req, res) => {
-    try {
-      const host = sanitizeHost(req.query.host);
-      const fs = await import('node:fs/promises');
-      const byRelPath = new Map<string, PatchManifestEntry>();
-
-      for (const dir of [fallbackPatchDir, patchMobileDir]) {
-        for (const subDir of ['', 'glb'] as const) {
-          const targetDir = subDir ? path.join(dir, subDir) : dir;
-          try {
-            const entries = await fs.readdir(targetDir, { withFileTypes: true });
-            for (const entry of entries) {
-              if (entry.isFile() && isSafePatchName(entry.name) && ALLOWED_PATCH_EXT.test(entry.name)) {
-                const stats = await fs.stat(path.join(targetDir, entry.name));
-                const relPath = subDir ? `${subDir}/${entry.name}` : entry.name;
-                byRelPath.set(relPath, {
-                  name: entry.name,
-                  relPath,
-                  size: stats.size,
-                  mtime: Math.round(stats.mtimeMs),
-                  source: 'local',
-                });
-              }
-            }
-          } catch {
-            // directory does not exist on this host
-          }
-        }
-      }
-
-      const remoteFiles = await fetchRemotePatchManifest(host);
-      const remoteReachable = remoteFiles !== null;
-      if (remoteFiles) {
-        for (const rf of remoteFiles) {
-          byRelPath.set(rf.relPath, rf);
-        }
-      }
-
-      const files = Array.from(byRelPath.values()).sort((a, b) => a.name.localeCompare(b.name));
-      res.json({
-        ok: true,
-        host,
-        remoteReachable,
-        remoteUrl: `http://${host}/shaiya/patch_mobile/`,
-        directory: remoteReachable ? `http://${host}/shaiya/patch_mobile/` : fallbackPatchDir,
-        files,
-      });
-    } catch (err: unknown) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Manifest error' });
-    }
-  });
-
-  const handlePatchMobileFile = async (req: express.Request, res: express.Response, forceGlbSubdir = false) => {
-    try {
-      const fileName = path.basename(req.params.fileName || '');
-      if (!isSafePatchName(fileName) || !ALLOWED_PATCH_EXT.test(fileName)) {
-        res.status(400).json({ ok: false, error: 'Invalid file name' });
-        return;
-      }
-
-      const host = sanitizeHost(req.query.host);
-      const baseUrl = `http://${host}/shaiya/patch_mobile`;
-      const candidates: string[] = [];
-      const pushCandidate = (raw: string | undefined) => {
-        if (!raw) return;
-        const norm = normalizeSafePatchRelPath(raw);
-        if (norm && path.posix.basename(norm) === fileName && !candidates.includes(norm)) {
-          candidates.push(norm);
-        }
+    // 2. Fallback / supplement: Apache/XAMPP directory autoindex HTML scan (root + glb/ + costumes/, depth 2)
+    if (!remoteSource) {
+      const scannedDirs = new Set<string>();
+      const scanQueue: Array<{ subDir: string; depth: number }> = [{ subDir: '', depth: 0 }];
+      const enqueueSubDir = (subDir: string, depth: number) => {
+        const clean = subDir.replace(/^\/+|\/+$/g, '');
+        if (!clean || clean.includes('..') || scannedDirs.has(clean) || depth > 2) return;
+        scanQueue.push({ subDir: clean, depth });
       };
 
-      const rawRelQuery = typeof req.query.relPath === 'string' ? req.query.relPath : undefined;
-      pushCandidate(rawRelQuery);
-      if (forceGlbSubdir || /\.glb$/i.test(fileName)) {
-        pushCandidate(`glb/${fileName}`);
-        pushCandidate(fileName);
-      } else {
-        pushCandidate(fileName);
-        pushCandidate(`glb/${fileName}`);
-      }
+      let anyDirOk = false;
+      while (scanQueue.length > 0) {
+        const current = scanQueue.shift()!;
+        const cleanSub = current.subDir.replace(/^\/+|\/+$/g, '');
+        if (scannedDirs.has(cleanSub)) continue;
+        scannedDirs.add(cleanSub);
 
-      for (const relPath of candidates) {
+        const encodedSub = cleanSub ? `${encodePatchPathSegments(cleanSub)}/` : '';
         try {
-          const rRes = await fetchWithTimeout(encodeRelPatchUrl(baseUrl, relPath), 15000);
-          if (rRes.ok) {
-            const buf = Buffer.from(await rRes.arrayBuffer());
-            if (/\.glb$/i.test(fileName) && (buf.byteLength < 12 || buf.readUInt32LE(0) !== 0x46546c67)) {
-              continue;
+          const idxRes = await fetchWithTimeout(`${baseUrl}/${encodedSub}`, 3500);
+          if (idxRes.ok) {
+            anyDirOk = true;
+            const html = await idxRes.text();
+            const links = parseHttpDirectoryLinks(html, baseUrl, cleanSub);
+            for (const href of links) {
+              if (href.endsWith('/')) {
+                const nextSub = cleanSub ? `${cleanSub}/${href.slice(0, -1)}` : href.slice(0, -1);
+                enqueueSubDir(nextSub, current.depth + 1);
+                continue;
+              }
+              const rel = cleanSub && !href.startsWith(`${cleanSub}/`) ? `${cleanSub}/${href}` : href;
+              if (!rel || rel.includes('..')) continue;
+              mergedMap.set(rel, {
+                path: rel,
+                fileName: rel.split('/').pop() || rel,
+                kind: classifyPatchFile(rel),
+              });
             }
-            const ctype = fileName.toLowerCase().endsWith('.glb')
-              ? 'model/gltf-binary'
-              : rRes.headers.get('content-type') || 'application/octet-stream';
-            res.setHeader('Content-Type', ctype);
-            res.setHeader('Cache-Control', 'no-cache');
-            res.send(buf);
-            return;
+          } else if (cleanSub === '') {
+            remoteError = `HTTP ${idxRes.status} en ${baseUrl}`;
           }
-        } catch {
-          // try next candidate path or fallback to local directories below
+        } catch (err) {
+          if (cleanSub === '') {
+            remoteError = err instanceof Error ? err.message : `No se pudo conectar a ${baseUrl}`;
+          }
+        }
+
+        if (cleanSub === '') {
+          enqueueSubDir('glb', 1);
+          enqueueSubDir('costumes', 1);
         }
       }
 
-      const fs = await import('node:fs/promises');
-      for (const dir of [patchMobileDir, fallbackPatchDir]) {
-        const baseResolved = path.resolve(dir);
-        for (const relPath of candidates) {
-          try {
-            const filePath = path.resolve(baseResolved, ...relPath.split('/'));
-            if (!filePath.startsWith(baseResolved + path.sep)) continue;
-            await fs.access(filePath);
-            if (fileName.toLowerCase().endsWith('.glb')) {
-              res.setHeader('Content-Type', 'model/gltf-binary');
-            }
-            res.setHeader('Cache-Control', 'no-cache');
-            res.sendFile(filePath);
-            return;
-          } catch {
-            // try next candidate/dir
-          }
-        }
+      if (anyDirOk) {
+        remoteSource = 'remote-autoindex';
       }
-      res.status(404).json({ ok: false, error: 'File not found' });
-    } catch {
-      res.status(404).json({ ok: false, error: 'File not found' });
     }
+
+    const files = Array.from(mergedMap.values());
+    res.json({
+      ok: Boolean(remoteSource) || files.length > 0,
+      source: remoteSource || (files.length > 0 ? 'local-patch-dir' : 'none'),
+      baseUrl,
+      files,
+      error: !remoteSource && files.length === 0 ? remoteError : undefined,
+    });
   };
 
-  app.get('/api/patch-mobile/file/glb/:fileName', (req, res) => {
-    void handlePatchMobileFile(req, res, true);
-  });
+  app.get('/api/patch/manifest', handlePatchManifest);
+  app.get('/api/patch-mobile/manifest', handlePatchManifest);
 
-  app.get('/api/patch-mobile/file/:fileName', (req, res) => {
-    void handlePatchMobileFile(req, res, false);
-  });
+  const handlePatchFile = async (req: express.Request, res: express.Response) => {
+    const baseUrl = sanitizePatchBaseUrl(req.query.baseUrl);
+    const rawRel = typeof req.query.file === 'string' ? req.query.file.replace(/\\/g, '/').replace(/^\/+/, '') : '';
+    const normRel = path.posix.normalize(rawRel);
+    if (!normRel || normRel === '.' || normRel.startsWith('..') || normRel.includes('/../')) {
+      res.status(400).json({ ok: false, error: 'Ruta de archivo inválida.' });
+      return;
+    }
 
-  const sharedGlbs = new Map<string, { meta: Record<string, unknown>; buffer: Buffer }>();
+    // Try remote XAMPP HTTP first
+    try {
+      const encodedRel = encodePatchPathSegments(normRel);
+      const remoteRes = await fetchWithTimeout(`${baseUrl}/${encodedRel}`, 15000);
+      if (remoteRes.ok) {
+        const arrBuf = await remoteRes.arrayBuffer();
+        const contentType =
+          remoteRes.headers.get('content-type') ||
+          (normRel.toLowerCase().endsWith('.glb') ? 'model/gltf-binary' : 'application/octet-stream');
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(Buffer.from(arrBuf));
+        return;
+      }
+    } catch {
+      // fall back to local public/shaiya/patch_mobile if present
+    }
 
-  app.get('/api/glb-share', (_req, res) => {
-    const list = Array.from(sharedGlbs.values()).map((item) => item.meta);
-    res.json({ ok: true, glbs: list });
-  });
+    const localRoot = path.resolve(__dirname, 'public', 'shaiya', 'patch_mobile');
+    const localFile = path.resolve(localRoot, normRel);
+    if (localFile.startsWith(localRoot + path.sep)) {
+      try {
+        const data = await fs.readFile(localFile);
+        res.setHeader(
+          'Content-Type',
+          normRel.toLowerCase().endsWith('.glb') ? 'model/gltf-binary' : 'application/octet-stream'
+        );
+        res.send(data);
+        return;
+      } catch {
+        // not found locally either
+      }
+    }
 
-  app.get('/api/glb-share/:id', (req, res) => {
-    const entry = sharedGlbs.get(req.params.id);
-    if (!entry) {
-      res.status(404).json({ ok: false, error: 'Shared GLB not found' });
+    res.status(404).json({ ok: false, error: `Archivo no encontrado: ${normRel}` });
+  };
+
+  app.get('/api/patch/file', handlePatchFile);
+  app.get('/api/patch-mobile/file', handlePatchFile);
+
+  // Ephemeral relay cache for custom user-uploaded .GLB outfits so peers see each other
+  const sharedGlbRelayCache = new Map<string, { fileName: string; buffer: Buffer; updatedAt: number }>();
+  const MAX_SHARED_GLB_ENTRIES = 24;
+
+  app.post(
+    '/api/glb-share',
+    express.raw({ type: ['application/octet-stream', 'model/gltf-binary'], limit: '16mb' }),
+    (req, res) => {
+      const bodyBuf = Buffer.isBuffer(req.body) ? req.body : null;
+      if (!bodyBuf || bodyBuf.byteLength < 12) {
+        res.status(400).json({ ok: false, error: 'Buffer .GLB inválido.' });
+        return;
+      }
+      const fileName =
+        typeof req.query.fileName === 'string' && req.query.fileName.trim()
+          ? req.query.fileName.trim().slice(0, 96)
+          : 'custom_outfit.glb';
+      const shareKey = crypto.createHash('sha1').update(bodyBuf).digest('hex').slice(0, 20);
+      if (sharedGlbRelayCache.size >= MAX_SHARED_GLB_ENTRIES && !sharedGlbRelayCache.has(shareKey)) {
+        const oldestKey = sharedGlbRelayCache.keys().next().value;
+        if (oldestKey) sharedGlbRelayCache.delete(oldestKey);
+      }
+      sharedGlbRelayCache.set(shareKey, {
+        fileName,
+        buffer: bodyBuf,
+        updatedAt: Date.now(),
+      });
+      res.json({ ok: true, shareKey, sizeBytes: bodyBuf.byteLength });
+    }
+  );
+
+  app.get('/api/glb-share/:key', (req, res) => {
+    const key = typeof req.params.key === 'string' ? req.params.key.trim() : '';
+    const hit = sharedGlbRelayCache.get(key);
+    if (!hit) {
+      res.status(404).json({ ok: false, error: 'GLB compartido expirado o no encontrado.' });
       return;
     }
     res.setHeader('Content-Type', 'model/gltf-binary');
-    res.setHeader('Cache-Control', 'public, max-age=300');
-    res.send(entry.buffer);
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(hit.buffer);
   });
 
-  app.post('/api/glb-share', express.raw({ type: '*/*', limit: '25mb' }), (req, res) => {
-    try {
-      const metaHeader = req.headers['x-glb-meta'];
-      const meta = (
-        metaHeader
-          ? JSON.parse(decodeURIComponent(String(metaHeader)))
-          : { id: `glb_${Date.now()}`, name: 'Custom GLB' }
-      ) as Record<string, unknown>;
-      const id = typeof meta.id === 'string' && meta.id ? meta.id : `glb_${Date.now()}`;
-      meta.id = id;
-      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || '');
-      if (buffer.byteLength < 12) {
-        res.status(400).json({ ok: false, error: 'Invalid GLB payload' });
-        return;
-      }
-      if (!sharedGlbs.has(id) && sharedGlbs.size >= 40) {
-        const oldestKey = sharedGlbs.keys().next().value;
-        if (oldestKey) sharedGlbs.delete(oldestKey);
-      }
-      sharedGlbs.set(id, { meta, buffer });
-      res.json({ ok: true, meta });
-    } catch (err: unknown) {
-      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Upload error' });
-    }
-  });
 
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(__dirname, 'dist');
@@ -500,14 +512,70 @@ async function startServer() {
     armorTier: string;
     helmetEnabled: boolean;
     costumeId?: string | null;
+    customGlb?: Record<string, unknown> | null;
     wingsId?: string | null;
     mountId?: string | null;
-    costumeGlbMeta?: unknown;
     mounted?: boolean;
     dead: boolean;
     ws: WebSocket;
     lastAttackAt: number;
     lastSeenAt: number;
+  }
+
+  function sanitizeCustomGlbAspect(raw: unknown): Record<string, unknown> | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const obj = raw as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.slice(0, 120) : '';
+    const fileName = typeof obj.fileName === 'string' ? obj.fileName.slice(0, 140) : '';
+    if (!id || !fileName) return null;
+
+    const num = (v: unknown, def: number) => (typeof v === 'number' && Number.isFinite(v) ? v : def);
+    const optNum = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+
+    return {
+      id,
+      name: typeof obj.name === 'string' ? obj.name.slice(0, 48) : fileName,
+      fileName,
+      sizeBytes: num(obj.sizeBytes, 0),
+      scale: num(obj.scale, 1),
+      offsetY: num(obj.offsetY, 0),
+      rotYDeg: num(obj.rotYDeg, 0),
+      rigMode: obj.rigMode === 'rigid' ? 'rigid' : 'auto',
+      hideBaseArmor: obj.hideBaseArmor !== false,
+      hideHead: obj.hideHead !== false,
+      weaponOffsetX: optNum(obj.weaponOffsetX),
+      weaponOffsetY: optNum(obj.weaponOffsetY),
+      weaponOffsetZ: optNum(obj.weaponOffsetZ),
+      weaponRotX: optNum(obj.weaponRotX),
+      weaponRotY: optNum(obj.weaponRotY),
+      weaponRotZ: optNum(obj.weaponRotZ),
+      weaponScale: optNum(obj.weaponScale),
+      swapWeaponHand: typeof obj.swapWeaponHand === 'boolean' ? obj.swapWeaponHand : undefined,
+      shieldOffsetX: optNum(obj.shieldOffsetX),
+      shieldOffsetY: optNum(obj.shieldOffsetY),
+      shieldOffsetZ: optNum(obj.shieldOffsetZ),
+      shieldRotX: optNum(obj.shieldRotX),
+      shieldRotY: optNum(obj.shieldRotY),
+      shieldRotZ: optNum(obj.shieldRotZ),
+      shieldScale: optNum(obj.shieldScale),
+      swapShieldHand: typeof obj.swapShieldHand === 'boolean' ? obj.swapShieldHand : undefined,
+      wingsOffsetX: optNum(obj.wingsOffsetX),
+      wingsOffsetY: optNum(obj.wingsOffsetY),
+      wingsOffsetZ: optNum(obj.wingsOffsetZ),
+      wingsRotX: optNum(obj.wingsRotX),
+      wingsRotY: optNum(obj.wingsRotY),
+      wingsRotZ: optNum(obj.wingsRotZ),
+      wingsScale: optNum(obj.wingsScale),
+      faceLightIntensity: optNum(obj.faceLightIntensity),
+      faceLightY: optNum(obj.faceLightY),
+      faceLightZ: optNum(obj.faceLightZ),
+      glbBrightness: optNum(obj.glbBrightness),
+      glbContrast: optNum(obj.glbContrast),
+      glbSaturation: optNum(obj.glbSaturation),
+      glbColorHex: typeof obj.glbColorHex === 'string' ? obj.glbColorHex.slice(0, 16) : undefined,
+      patchFileName: typeof obj.patchFileName === 'string' ? obj.patchFileName.slice(0, 140) : undefined,
+      shareKey: typeof obj.shareKey === 'string' ? obj.shareKey.slice(0, 32) : undefined,
+    };
   }
 
   interface ServerPendingInvite {
@@ -907,9 +975,9 @@ async function startServer() {
           armorTier: String(rawP.armorTier || '1'),
           helmetEnabled: Boolean(rawP.helmetEnabled),
           costumeId: typeof rawP.costumeId === 'string' ? rawP.costumeId : null,
+          customGlb: sanitizeCustomGlbAspect(rawP.customGlb),
           wingsId: typeof rawP.wingsId === 'string' ? rawP.wingsId : null,
           mountId: typeof rawP.mountId === 'string' ? rawP.mountId : null,
-          costumeGlbMeta: rawP.costumeGlbMeta && typeof rawP.costumeGlbMeta === 'object' ? rawP.costumeGlbMeta : null,
           mounted: Boolean(rawP.mounted),
           dead: prevById ? prevById.dead : Boolean(rawP.dead),
           ws,
@@ -1012,6 +1080,26 @@ async function startServer() {
           );
           scheduleRosterBroadcast(false);
         }
+        return;
+      }
+
+      if (kind === 'update_appearance') {
+        if (typeof msg.weaponUrl === 'string' && msg.weaponUrl) actor.weaponUrl = msg.weaponUrl;
+        if (typeof msg.weaponClass === 'string' && msg.weaponClass) actor.weaponClass = msg.weaponClass;
+        if (typeof msg.shieldUrl === 'string') actor.shieldUrl = msg.shieldUrl || undefined;
+        else if (msg.shieldUrl === null) actor.shieldUrl = undefined;
+        if (typeof msg.armorTier === 'string' && msg.armorTier) actor.armorTier = msg.armorTier;
+        if (typeof msg.helmetEnabled === 'boolean') actor.helmetEnabled = msg.helmetEnabled;
+        if (msg.costumeId === null || typeof msg.costumeId === 'string') actor.costumeId = msg.costumeId;
+        if (msg.customGlb !== undefined) actor.customGlb = sanitizeCustomGlbAspect(msg.customGlb);
+        if (msg.wingsId === null || typeof msg.wingsId === 'string') actor.wingsId = msg.wingsId;
+        if (msg.mountId === null || typeof msg.mountId === 'string') actor.mountId = msg.mountId;
+        if (typeof msg.mounted === 'boolean') actor.mounted = msg.mounted;
+        broadcastMap(
+          actor.mapId,
+          { type: 'player_updated', player: toPublicPlayer(actor) },
+          actor.id
+        );
         return;
       }
 
@@ -1703,40 +1791,6 @@ async function startServer() {
           },
           actor.id
         );
-        return;
-      }
-
-      if (kind === 'appearance_update') {
-        if (msg.prefix && typeof msg.prefix === 'string') actor.prefix = msg.prefix.slice(0, 16);
-        if (msg.armorTier && typeof msg.armorTier === 'string') actor.armorTier = msg.armorTier;
-        if (typeof msg.helmetEnabled === 'boolean') actor.helmetEnabled = msg.helmetEnabled;
-        if (msg.costumeId === null || typeof msg.costumeId === 'string') {
-          actor.costumeId = msg.costumeId;
-        }
-        if (msg.wingsId === null || typeof msg.wingsId === 'string') {
-          actor.wingsId = msg.wingsId;
-        }
-        if (msg.mountId === null || typeof msg.mountId === 'string') {
-          actor.mountId = msg.mountId;
-        }
-        if (typeof msg.weaponUrl === 'string') actor.weaponUrl = msg.weaponUrl;
-        if (typeof msg.weaponClass === 'string') actor.weaponClass = msg.weaponClass;
-        if (msg.shieldUrl === null || msg.shieldUrl === undefined || typeof msg.shieldUrl === 'string') {
-          if ('shieldUrl' in msg) actor.shieldUrl = typeof msg.shieldUrl === 'string' ? msg.shieldUrl : undefined;
-        }
-        if ('costumeGlbMeta' in msg) {
-          actor.costumeGlbMeta =
-            msg.costumeGlbMeta && typeof msg.costumeGlbMeta === 'object' ? msg.costumeGlbMeta : null;
-        }
-        broadcastMap(
-          actor.mapId,
-          {
-            type: 'player_updated',
-            player: toPublicPlayer(actor),
-          },
-          actor.id
-        );
-        scheduleRosterBroadcast(true);
         return;
       }
 

@@ -506,6 +506,8 @@ export interface InventoryItem {
     | 'potion_hp'
     | 'potion_mp'
     | 'potion_sp'
+    | 'consumable'
+    | 'rune'
     | 'weapon'
     | 'shield'
     | 'armor'
@@ -539,6 +541,402 @@ export interface InventoryItem {
   sellPrice?: number;
 }
 
+export interface StatBonusMap {
+  str?: number;
+  rec?: number;
+  int?: number;
+  wis?: number;
+  dex?: number;
+  luc?: number;
+  atk?: number;
+  magic?: number;
+  def?: number;
+  resist?: number;
+  maxHp?: number;
+  maxMp?: number;
+  maxSp?: number;
+  speedPct?: number;
+}
+
+export interface ActiveBuff {
+  id: string;
+  name: string;
+  category: 'brebaje' | 'skill';
+  slotGroup: string;
+  accent: string;
+  iconSheet?: string;
+  iconCell?: number;
+  expiresAt: number;
+  bonuses: StatBonusMap;
+}
+
+export interface ConsumableEffectSpec {
+  action:
+    | 'heal'
+    | 'buff'
+    | 'revive'
+    | 'reset_stats'
+    | 'reset_skills'
+    | 'open_warehouse'
+    | 'recall_town'
+    | 'none';
+  hpRestore?: number;
+  mpRestore?: number;
+  spRestore?: number;
+  fullRestore?: boolean;
+  buff?: {
+    slotGroup: string;
+    name: string;
+    durationSec: number;
+    accent: string;
+    bonuses: StatBonusMap;
+  };
+}
+
+export function parseConsumableEffect(
+  type: number | undefined,
+  typeId: number | undefined,
+  effect: number | undefined,
+  kind: InventoryItem['kind'],
+  name: string
+): ConsumableEffectSpec {
+  const lower = name.toLowerCase();
+
+  // Type 25 instant potions & cures
+  if (kind === 'potion_hp' || (type === 25 && (effect === 1 || lower.includes('vida') || lower.includes('salud')))) {
+    const big = (typeId ?? 0) >= 3 || lower.includes('superior') || lower.includes('grande');
+    return { action: 'heal', hpRestore: big ? 320 : 160 };
+  }
+  if (kind === 'potion_mp' || (type === 25 && (effect === 2 || lower.includes('maná') || lower.includes('mana')))) {
+    const big = (typeId ?? 0) >= 6 || lower.includes('arcano') || lower.includes('superior');
+    return { action: 'heal', mpRestore: big ? 300 : 160, spRestore: 60 };
+  }
+  if (kind === 'potion_sp' || (type === 25 && (effect === 3 || lower.includes('vigor') || lower.includes('resistencia sp')))) {
+    return { action: 'heal', spRestore: 220 };
+  }
+  if (type === 25 && (effect === 26 || lower.includes('cura perfecta') || lower.includes('manzana'))) {
+    return { action: 'heal', hpRestore: 420, mpRestore: 420, spRestore: 320 };
+  }
+
+  // Pócima Etain (100:1 / 100:91, effect 17)
+  if ((type === 100 && (typeId === 1 || typeId === 91 || effect === 17)) || lower.includes('etain')) {
+    return { action: 'heal', fullRestore: true };
+  }
+
+  // Runa de Resurrección (100:44 / 100:81 / 100:244, effect 37)
+  if (effect === 37 || lower.includes('resurrecc')) {
+    return { action: 'revive' };
+  }
+
+  // Piedra Renueva Stats (100:48 / 100:90, effect 34)
+  if (effect === 34 || lower.includes('renueva stats') || lower.includes('reset stat')) {
+    return { action: 'reset_stats' };
+  }
+
+  // Piedra Reanudadora de Skill (100:47 / 100:89, effect 33)
+  if (effect === 33 || lower.includes('reanudadora de skill') || lower.includes('reset skill')) {
+    return { action: 'reset_skills' };
+  }
+
+  // Runa de Acceso - Bodega (100:54, effect 35)
+  if (effect === 35 || lower.includes('bodega') || lower.includes('almacén')) {
+    return { action: 'open_warehouse' };
+  }
+
+  // Piedra / Runa Transportadora (100:46 / 100:65 / 100:131-133)
+  if (effect === 32 || effect === 39 || lower.includes('transportadora')) {
+    return { action: 'recall_town' };
+  }
+
+  // Brebajes / Remedios / Nostrums (Type 100 & special consumables)
+  const isXt = lower.includes('xt') || (typeId !== undefined && typeId >= 58 && typeId <= 64);
+  const tierScale = isXt ? 1.5 : 1;
+
+  if (
+    lower.includes('golpe limpio') ||
+    lower.includes('maestro de armas') ||
+    (type === 100 && (typeId === 5 || typeId === 9 || typeId === 61 || (typeId !== undefined && typeId >= 101 && typeId <= 103)))
+  ) {
+    const val = Math.round(45 * tierScale);
+    const strBonus = lower.includes('maestro') ? 25 : 15;
+    return {
+      action: 'buff',
+      buff: {
+        slotGroup: 'brebaje_atk',
+        name,
+        durationSec: 600,
+        accent: '#ef4444',
+        bonuses: { atk: val, str: strBonus },
+      },
+    };
+  }
+
+  if (
+    lower.includes('brebaje de defensa') ||
+    lower.includes('resistente') ||
+    lower.includes('reacción') ||
+    (type === 100 && (typeId === 6 || typeId === 62 || (typeId !== undefined && typeId >= 104 && typeId <= 106)))
+  ) {
+    const val = Math.round(42 * tierScale);
+    return {
+      action: 'buff',
+      buff: {
+        slotGroup: 'brebaje_def',
+        name,
+        durationSec: 600,
+        accent: '#38bdf8',
+        bonuses: { def: val, rec: 18, maxHp: 240 },
+      },
+    };
+  }
+
+  if (
+    lower.includes('hechicero') ||
+    lower.includes('arte negro') ||
+    lower.includes('inteligencia') ||
+    (type === 100 && (typeId === 7 || typeId === 12 || typeId === 63))
+  ) {
+    const val = Math.round(52 * tierScale);
+    return {
+      action: 'buff',
+      buff: {
+        slotGroup: 'brebaje_magic',
+        name,
+        durationSec: 600,
+        accent: '#a855f7',
+        bonuses: { magic: val, int: 24 },
+      },
+    };
+  }
+
+  if (
+    lower.includes('concentración') ||
+    lower.includes('sabiduría') ||
+    lower.includes('mano') ||
+    (type === 100 && (typeId === 4 || typeId === 13 || typeId === 60))
+  ) {
+    return {
+      action: 'buff',
+      buff: {
+        slotGroup: 'brebaje_wis',
+        name,
+        durationSec: 600,
+        accent: '#60a5fa',
+        bonuses: { resist: 40, wis: 24, maxMp: 260 },
+      },
+    };
+  }
+
+  if (
+    lower.includes('veloz') ||
+    lower.includes('velocidad') ||
+    lower.includes('agilidad') ||
+    lower.includes('tirofijo') ||
+    lower.includes('francotirador') ||
+    (type === 100 && (typeId === 8 || typeId === 10 || typeId === 11 || typeId === 107))
+  ) {
+    return {
+      action: 'buff',
+      buff: {
+        slotGroup: 'brebaje_spd',
+        name,
+        durationSec: 600,
+        accent: '#4ade80',
+        bonuses: { dex: 24, luc: 20, speedPct: 15, atk: 18 },
+      },
+    };
+  }
+
+  if (
+    lower.includes('vitalidad') ||
+    lower.includes('buena suerte') ||
+    (type === 100 && (typeId === 2 || typeId === 3 || typeId === 58 || typeId === 59))
+  ) {
+    return {
+      action: 'buff',
+      buff: {
+        slotGroup: 'brebaje_vit',
+        name,
+        durationSec: 600,
+        accent: '#f59e0b',
+        bonuses: { maxHp: 380, maxMp: 180, maxSp: 180, luc: 18 },
+      },
+    };
+  }
+
+  if (kind === 'consumable' || type === 100) {
+    return { action: 'heal', hpRestore: 180, mpRestore: 140, spRestore: 120 };
+  }
+
+  return { action: 'none' };
+}
+
+export function parseLapisGemBonus(gemId: number): StatBonusMap {
+  if (!gemId || gemId <= 0) return {};
+  // Shaiya Type 30 gem IDs:
+  // 1..7 STR, 8..14 REC, 15..21 INT, 22..28 WIS, 29..35 DEX, 36..42 LUC, 43..49 HP, 50..55 MP/DEF
+  if (gemId <= 7) return { str: gemId * 5 };
+  if (gemId <= 14) return { rec: (gemId - 7) * 5 };
+  if (gemId <= 21) return { int: (gemId - 14) * 5 };
+  if (gemId <= 28) return { wis: (gemId - 21) * 5 };
+  if (gemId <= 35) return { dex: (gemId - 28) * 5 };
+  if (gemId <= 42) return { luc: (gemId - 35) * 5 };
+  if (gemId <= 49) return { maxHp: (gemId - 42) * 80 };
+  if (gemId <= 56) return { def: (gemId - 49) * 8, maxMp: (gemId - 49) * 50 };
+  return { str: 10, rec: 10, int: 10, dex: 10 };
+}
+
+export function parseRecreateStatBonus(recreateBonus?: string): StatBonusMap {
+  if (!recreateBonus) return {};
+  const out: StatBonusMap = {};
+  const matches = recreateBonus.matchAll(/\+(\d+)\s*([A-Za-z]+)/g);
+  for (const m of matches) {
+    const val = Number.parseInt(m[1], 10);
+    const key = m[2].toLowerCase();
+    if (!Number.isFinite(val)) continue;
+    if (key === 'str') out.str = (out.str ?? 0) + val;
+    else if (key === 'rec') out.rec = (out.rec ?? 0) + val;
+    else if (key === 'int') out.int = (out.int ?? 0) + val;
+    else if (key === 'wis') out.wis = (out.wis ?? 0) + val;
+    else if (key === 'dex') out.dex = (out.dex ?? 0) + val;
+    else if (key === 'luc') out.luc = (out.luc ?? 0) + val;
+    else if (key === 'hp') out.maxHp = (out.maxHp ?? 0) + val;
+    else if (key === 'mp') out.maxMp = (out.maxMp ?? 0) + val;
+    else if (key === 'sp') out.maxSp = (out.maxSp ?? 0) + val;
+    else if (key === 'atk') out.atk = (out.atk ?? 0) + val;
+    else if (key === 'def') out.def = (out.def ?? 0) + val;
+  }
+  return out;
+}
+
+export function computeDerivedCombatStats(
+  base: PlayerStats,
+  inventory: InventoryItem[],
+  activeBuffs: ActiveBuff[]
+): {
+  str: number;
+  rec: number;
+  int: number;
+  wis: number;
+  dex: number;
+  luc: number;
+  atkMin: number;
+  atkMax: number;
+  magicMin: number;
+  magicMax: number;
+  def: number;
+  resist: number;
+  maxHp: number;
+  maxMp: number;
+  maxSp: number;
+  speedPct: number;
+  weaponEnchantLevel: number;
+} {
+  let str = base.str;
+  let rec = base.rec;
+  let int = base.int;
+  let wis = base.wis;
+  let dex = base.dex;
+  let luc = base.luc;
+  let extraAtk = 0;
+  let extraMagic = 0;
+  let extraDef = 0;
+  let extraResist = 0;
+  let extraHp = 0;
+  let extraMp = 0;
+  let extraSp = 0;
+  let speedPct = 0;
+  let weaponEnchantLevel = 0;
+
+  const addMap = (b: StatBonusMap) => {
+    if (b.str) str += b.str;
+    if (b.rec) rec += b.rec;
+    if (b.int) int += b.int;
+    if (b.wis) wis += b.wis;
+    if (b.dex) dex += b.dex;
+    if (b.luc) luc += b.luc;
+    if (b.atk) extraAtk += b.atk;
+    if (b.magic) extraMagic += b.magic;
+    if (b.def) extraDef += b.def;
+    if (b.resist) extraResist += b.resist;
+    if (b.maxHp) extraHp += b.maxHp;
+    if (b.maxMp) extraMp += b.maxMp;
+    if (b.maxSp) extraSp += b.maxSp;
+    if (b.speedPct) speedPct += b.speedPct;
+  };
+
+  for (const item of inventory) {
+    if (!item.equipped) continue;
+    const isGear =
+      item.kind === 'weapon' ||
+      item.kind === 'shield' ||
+      item.kind === 'armor' ||
+      item.kind === 'helmet';
+    if (!isGear) continue;
+
+    if (item.atkBonus) extraAtk += item.atkBonus;
+    if (item.defBonus) extraDef += item.defBonus;
+
+    const ench = item.enchantLevel ?? 0;
+    if (ench > 0) {
+      if (item.kind === 'weapon') {
+        weaponEnchantLevel = Math.max(weaponEnchantLevel, ench);
+        // Classic Shaiya Lapisian weapon scaling (+ATK & +Magic per step)
+        extraAtk += ench * 7;
+        extraMagic += ench * 7;
+      } else {
+        extraDef += ench * 4;
+        extraResist += ench * 3;
+        extraHp += ench * 18;
+      }
+    }
+
+    if (item.gems) {
+      for (const g of item.gems) {
+        if (g > 0) addMap(parseLapisGemBonus(g));
+      }
+    }
+    if (item.recreateBonus) {
+      addMap(parseRecreateStatBonus(item.recreateBonus));
+    }
+  }
+
+  for (const buff of activeBuffs) {
+    addMap(buff.bonuses);
+  }
+
+  const dStr = Math.max(0, str - base.str);
+  const dRec = Math.max(0, rec - base.rec);
+  const dInt = Math.max(0, int - base.int);
+  const dWis = Math.max(0, wis - base.wis);
+  const dDex = Math.max(0, dex - base.dex);
+
+  const atkBoost = extraAtk + Math.round(dStr * 1.4 + dDex * 0.45);
+  const magicBoost = extraMagic + Math.round(dInt * 1.45 + dWis * 0.5);
+  const defBoost = extraDef + Math.round(dRec * 1.15);
+  const resBoost = extraResist + Math.round(dWis * 1.1);
+
+  return {
+    str,
+    rec,
+    int,
+    wis,
+    dex,
+    luc,
+    atkMin: base.atkMin + atkBoost,
+    atkMax: base.atkMax + atkBoost,
+    magicMin: base.magicMin + magicBoost,
+    magicMax: base.magicMax + magicBoost,
+    def: base.def + defBoost,
+    resist: base.resist + resBoost,
+    maxHp: base.maxHp + extraHp + dRec * 8,
+    maxMp: base.maxMp + extraMp + dWis * 7 + dInt * 4,
+    maxSp: base.maxSp + extraSp + dDex * 6,
+    speedPct,
+    weaponEnchantLevel,
+  };
+}
+
 export type QuestStatus = 'available' | 'active' | 'ready' | 'turned_in';
 
 export interface QuestEntry {
@@ -551,7 +949,7 @@ export interface QuestEntry {
   progress: number;
   goal: number;
   targetKeywords?: string[];
-  visitCoord?: { x: number; z: number; radius: number; label: string };
+  visitCoord?: { x: number; z: number; radius: number; label: string; mapId?: number };
   rewardExp: number;
   rewardGold: number;
   rewardText: string;
@@ -591,6 +989,20 @@ export interface ProjectedMobTag {
   selected: boolean;
   hitRecently: boolean;
   passive?: boolean;
+  isBoss?: boolean;
+}
+
+export interface ProjectedDropTag {
+  id: string;
+  name: string;
+  rarity: 'normal' | 'rare' | 'boss';
+  isGold: boolean;
+  goldAmount?: number;
+  qty?: number;
+  screenX: number;
+  screenY: number;
+  dist: number;
+  visible: boolean;
 }
 
 export interface ProjectedNpcTag {

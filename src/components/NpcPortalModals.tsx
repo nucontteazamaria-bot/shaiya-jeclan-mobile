@@ -218,6 +218,14 @@ function translateQuestRewardText(text: string, lang: AppLanguage): string {
   return text.replace(/\bOro\b/g, 'Aur');
 }
 
+function resolveNpcPortraitUrl(npc: NpcDef): string {
+  if (npc.role === 'merchant') return '/shaiya/ui/npc_face_1.png';
+  if (npc.role === 'blacksmith') return '/shaiya/ui/npc_face_2.png';
+  if (npc.role === 'warehouse') return '/shaiya/ui/npc_face_3.png';
+  if (npc.role === 'guide' || npc.npcType === 2) return '/shaiya/ui/npc_face_4.png';
+  return '/shaiya/ui/npc_face_0.png';
+}
+
 export const NpcDialogModal: React.FC<NpcDialogModalProps> = ({
   npc,
   quests,
@@ -236,35 +244,59 @@ export const NpcDialogModal: React.FC<NpcDialogModalProps> = ({
   const c = MODAL_COPY[lang];
   const locNpc = useMemo(() => translateNpc(npc, lang), [lang, npc]);
 
-  const gateKeeper = findGateKeeper(npc.npcTypeId, npc.name);
+  const gateKeeper =
+    npc.role === 'guide' || npc.npcType === 2 ? findGateKeeper(npc.npcTypeId, npc.name) : undefined;
   const validGateDests = (gateKeeper?.destinations ?? []).filter((d) => d.mapId > 0 || d.name !== 'Mapa 0');
   const [tab, setTab] = useState<'talk' | 'shop' | 'gatekeeper'>(
     npc.role === 'merchant' ? 'shop' : validGateDests.length > 0 ? 'gatekeeper' : 'talk'
   );
+  const [shopCategory, setShopCategory] = useState<'all' | 'potions' | 'brebajes' | 'blacksmith' | 'gear'>('all');
+  const [closeHover, setCloseHover] = useState(false);
   const npcQuests = quests.filter((q) => q.npcId === npc.id && q.status !== 'turned_in');
+  const npcPortrait = resolveNpcPortraitUrl(npc);
+  const filteredShopCatalog = useMemo(
+    () =>
+      shopCategory === 'all'
+        ? SHOP_CATALOG
+        : SHOP_CATALOG.filter((it) => (it.category ?? 'gear') === shopCategory),
+    [shopCategory]
+  );
 
   return (
     <div className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center p-2.5 bg-black/55">
-      <div className="shaiya-panel w-[min(460px,95vw)] max-h-[calc(100dvh-24px)] rounded-md flex flex-col overflow-hidden shadow-[0_16px_44px_rgba(0,0,0,0.88)]">
-        {/* Header */}
-        <div className="shaiya-header flex items-center justify-between px-3 py-2 shrink-0">
-          <div className="min-w-0">
-            <div className="text-sm font-bold text-[#fde68a] truncate">{locNpc.name}</div>
-            <div className="text-[10.5px] text-[#cbb88c]">{locNpc.title}</div>
+      <div className="shaiya-panel w-[min(520px,95vw)] max-h-[calc(100dvh-24px)] rounded-md flex flex-col overflow-hidden shadow-[0_16px_44px_rgba(0,0,0,0.88)]">
+        {/* Header with Circular GameUSA NPC Portrait + btn_close sprite */}
+        <div className="shaiya-header flex items-center justify-between px-3 py-2 shrink-0 gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src={npcPortrait}
+              alt={locNpc.name}
+              className="w-10 h-10 rounded-full border-2 border-[#d8ad4c] object-cover shadow-[0_2px_8px_rgba(0,0,0,0.9)] shrink-0"
+            />
+            <div className="min-w-0">
+              <div className="text-sm font-bold text-[#fde68a] truncate">{locNpc.name}</div>
+              <div className="text-[10.5px] text-[#cbb88c] truncate">{locNpc.title}</div>
+            </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="w-8 h-8 flex items-center justify-center rounded-sm text-base font-bold text-[#e5cb84] hover:bg-[#5c2520]"
+            onMouseEnter={() => setCloseHover(true)}
+            onMouseLeave={() => setCloseHover(false)}
+            className="w-[26px] h-[26px] flex items-center justify-center rounded-sm bg-no-repeat shrink-0 transition-transform active:scale-95"
+            style={{
+              backgroundImage: `url('/shaiya/ui/btn_close.png')`,
+              backgroundSize: '200% 100%',
+              backgroundPosition: closeHover ? '100% 0%' : '0% 0%',
+            }}
             aria-label={c.closeDlg}
-          >
-            ×
-          </button>
+            title={c.closeDlg}
+          />
         </div>
 
         {/* Mode Tabs */}
-        <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-black/45 border-b border-[#4b3d24] text-xs">
-          <div className="flex gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-black/45 border-b border-[#4b3d24] text-xs">
+          <div className="flex flex-wrap gap-1.5">
             <button
               type="button"
               onClick={() => setTab('talk')}
@@ -348,9 +380,18 @@ export const NpcDialogModal: React.FC<NpcDialogModalProps> = ({
 
         {/* Body */}
         <div className="shaiya-scroll overflow-y-auto p-3 space-y-3 text-xs">
-          <p className="shaiya-subbox p-2.5 rounded-sm text-[#ede2c8] leading-relaxed italic">
-            “{gateKeeper?.welcome ? gateKeeper.welcome.replace(/\{c\d+\}|\{\/c\}|\\n/g, ' ') : locNpc.greeting}”
-          </p>
+          <div
+            className="relative overflow-hidden rounded-sm border border-[#7c6131] p-2.5"
+            style={{
+              backgroundImage: `linear-gradient(rgba(16,13,9,0.82), rgba(16,13,9,0.88)), url('/shaiya/ui/talk_panel_wide.png')`,
+              backgroundSize: 'cover',
+              backgroundPosition: 'center',
+            }}
+          >
+            <p className="text-[#f3ead6] leading-relaxed italic drop-shadow-[0_1px_1px_#000]">
+              “{gateKeeper?.welcome ? gateKeeper.welcome.replace(/\{c\d+\}|\{\/c\}|\\n/g, ' ') : locNpc.greeting}”
+            </p>
+          </div>
 
           {tab === 'gatekeeper' ? (
             <div className="space-y-2">
@@ -456,29 +497,50 @@ export const NpcDialogModal: React.FC<NpcDialogModalProps> = ({
                   return (
                     <div
                       key={q.id}
-                      className="shaiya-subbox p-2.5 rounded-sm space-y-1.5 border border-[#6e562b]"
+                      className="shaiya-subbox p-2.5 rounded-sm space-y-2 border border-[#7c6131]"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-[#fde68a] text-[13px]">
-                          {isReady ? '? ' : q.status === 'available' ? '! ' : ''}
-                          {q.title}
+                        <span className="font-bold text-[#fde68a] text-[13px] flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`px-1.5 py-0.5 rounded-sm text-[10px] font-bold shrink-0 ${
+                              isReady
+                                ? 'bg-[#14532d] text-[#86efac] border border-[#22c55e]/60'
+                                : q.status === 'available'
+                                  ? 'bg-[#1e3a5f] text-[#93c5fd] border border-[#60a5fa]/60'
+                                  : 'bg-[#3e2f16] text-[#fde68a] border border-[#d8b057]/60'
+                            }`}
+                          >
+                            {isReady ? '?' : q.status === 'available' ? '!' : '•'}
+                          </span>
+                          <span className="truncate">{q.title}</span>
                         </span>
-                        <span className="font-shaiya-num text-[11px] px-1.5 py-0.5 rounded bg-black/60 text-white">
+                        <span className="font-shaiya-num text-[11px] px-1.5 py-0.5 rounded bg-black/60 text-white shrink-0">
                           {q.progress}/{q.goal}
                         </span>
                       </div>
-                      <div className="text-[11px] text-[#d6c8aa] leading-snug">
+                      <div className="text-[11px] text-[#e0d4b8] leading-snug bg-[#14100b]/80 border border-[#3d301c] p-2 rounded-sm">
                         {q.description}
                       </div>
-                      <div className="text-[11px] text-[#86efac] font-medium">
-                        {c.reward}: {translateQuestRewardText(q.rewardText, lang)}
+                      <div className="flex items-center gap-2 text-[11px] bg-black/45 border border-[#443620] px-2 py-1 rounded-sm">
+                        <img
+                          src="/shaiya/ui/quest_itemslot.png"
+                          alt={c.reward}
+                          className="w-6 h-6 object-contain shrink-0"
+                        />
+                        <span className="text-[#86efac] font-medium truncate">
+                          {c.reward}: {translateQuestRewardText(q.rewardText, lang)}
+                        </span>
                       </div>
-                      <div className="pt-1 flex justify-end gap-2">
+                      <div className="pt-0.5 flex justify-end gap-2">
                         {q.status === 'available' && (
                           <button
                             type="button"
                             onClick={() => onAcceptQuest(q.id)}
-                            className="min-h-[38px] px-4 rounded-sm shaiya-btn font-bold text-xs"
+                            style={{
+                              backgroundImage: `url('/shaiya/ui/btn_blue.png')`,
+                              backgroundSize: '100% 100%',
+                            }}
+                            className="min-h-[36px] px-4 rounded-sm border border-[#5a7ec2] text-[#f5efe0] font-bold text-xs hover:brightness-115 active:scale-95"
                           >
                             {c.acceptQuest}
                           </button>
@@ -492,7 +554,7 @@ export const NpcDialogModal: React.FC<NpcDialogModalProps> = ({
                           <button
                             type="button"
                             onClick={() => onCompleteQuest(q.id)}
-                            className="min-h-[38px] px-4 rounded-sm bg-gradient-to-b from-[#2f855a] to-[#1e563b] border border-[#68d391] text-white font-bold text-xs active:scale-95"
+                            className="min-h-[36px] px-4 rounded-sm bg-gradient-to-b from-[#2f855a] to-[#1e563b] border border-[#68d391] text-white font-bold text-xs hover:brightness-110 active:scale-95"
                           >
                             {c.turnIn}
                           </button>
@@ -517,11 +579,49 @@ export const NpcDialogModal: React.FC<NpcDialogModalProps> = ({
               )}
             </div>
           ) : (
-            <div className="space-y-1.5">
-              <div className="text-[11px] text-[#cbb88c] px-0.5">
-                {c.curClass} <span className="text-[#fde68a] font-semibold">{translateClassName(playerClass, lang)}</span> · {c.shopHint}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 shaiya-subbox px-2 py-1.5 rounded-sm border border-[#6e562b]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className="w-6 h-6 inline-block shrink-0 bg-no-repeat rounded-[2px]"
+                    style={{
+                      backgroundImage: `url('/shaiya/ui/dock_mall.png')`,
+                      backgroundSize: '200% 100%',
+                      backgroundPosition: '0% 0%',
+                    }}
+                  />
+                  <span className="text-[11px] text-[#cbb88c] truncate">
+                    {c.curClass} <span className="text-[#fde68a] font-semibold">{translateClassName(playerClass, lang)}</span>
+                  </span>
+                </div>
+                <span className="text-[10px] text-[#93c5fd] hidden sm:inline">{c.shopHint}</span>
               </div>
-              {SHOP_CATALOG.map((item) => {
+
+              <div className="flex flex-wrap gap-1">
+                {(
+                  [
+                    { id: 'all', es: 'Todo', en: 'All', ro: 'Tot' },
+                    { id: 'potions', es: 'Pociones', en: 'Potions', ro: 'Poțiuni' },
+                    { id: 'brebajes', es: 'Brebajes', en: 'Nostrums', ro: 'Elixire' },
+                    { id: 'blacksmith', es: 'Lapis / Herrería', en: 'Lapis / Smith', ro: 'Lapis / Fierar' },
+                    { id: 'gear', es: 'Equipo 3D', en: '3D Gear', ro: 'Echipament' },
+                  ] as const
+                ).map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setShopCategory(cat.id)}
+                    className={`px-2 py-1 rounded-sm border text-[10.5px] font-semibold ${
+                      shopCategory === cat.id
+                        ? 'bg-[#3e2f16] border-[#ebc262] text-[#fff2cc]'
+                        : 'bg-[#17130f] border-[#4b3c23] text-[#cbb88c] hover:text-white'
+                    }`}
+                  >
+                    {lang === 'en' ? cat.en : lang === 'ro' ? cat.ro : cat.es}
+                  </button>
+                ))}
+              </div>
+              {filteredShopCatalog.map((item) => {
                 const canAfford = playerGold >= item.price;
                 return (
                   <div
@@ -529,12 +629,17 @@ export const NpcDialogModal: React.FC<NpcDialogModalProps> = ({
                     className="shaiya-subbox p-2 rounded-sm flex items-center justify-between gap-2"
                   >
                     <div className="flex items-center gap-2 min-w-0">
-                      <div className="w-8 h-8 rounded-sm border border-[#725a30] bg-[#16110b] flex items-center justify-center shrink-0 overflow-hidden p-0.5">
+                      <div className="relative w-8 h-8 rounded-sm border border-[#725a30] bg-[#16110b] flex items-center justify-center shrink-0 overflow-hidden p-0.5">
                         <ItemSpriteIcon
                           sheet={item.spriteSheet}
                           cell={item.spriteCell}
                           accent={item.accent}
                         />
+                        {(item.qty ?? 1) > 1 && (
+                          <span className="absolute -bottom-0.5 right-0.5 text-[8.5px] font-bold font-shaiya-num text-[#ffd66b] drop-shadow-[0_1px_1px_#000]">
+                            x{item.qty}
+                          </span>
+                        )}
                       </div>
                       <div className="min-w-0">
                         <div className="font-semibold text-[#f5ecd8] truncate">

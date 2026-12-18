@@ -27,6 +27,9 @@ export interface PlayerNetState {
   mountId?: MountId | null;
   costumeGlbMeta?: CustomGlbCostumeMeta | null;
   mounted?: boolean;
+  weaponEnchantLevel?: number;
+  kill?: number;
+  death?: number;
   dead: boolean;
 }
 
@@ -127,6 +130,9 @@ export interface ProjectedRemotePlayerTag {
   inMyParty: boolean;
   isEnemyFaction: boolean;
   dead: boolean;
+  isMe?: boolean;
+  kill?: number;
+  death?: number;
 }
 
 export type PvpServerMessage =

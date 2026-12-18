@@ -6,58 +6,102 @@ import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(({ mode }) => {
-  const isApkMode = mode === 'apk';
+  const isApk = mode === 'apk';
   return {
     plugins: [
       react(),
       tailwindcss(),
-      ...(isApkMode
-        ? [
-            {
-              name: 'apk-self-destroy-sw',
-              apply: 'build' as const,
-              closeBundle(error?: Error): void {
-                if (error) {
-                  return;
-                }
-                const distDir = path.resolve(__dirname, 'dist');
-                if (!fs.existsSync(distDir)) {
-                  return;
-                }
-                const swPath = path.resolve(distDir, 'sw.js');
-                const swCleanupCode = `// Self-unregistering SW for APK builds so old WebView PWA caches are purged.
-self.addEventListener('install', () => {
-  self.skipWaiting();
-});
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    (async () => {
-      try {
-        const keys = await caches.keys();
-        await Promise.all(keys.map((k) => caches.delete(k)));
-      } catch {}
-      try {
-        await self.registration.unregister();
-      } catch {}
-      try {
-        const clients = await self.clients.matchAll({ type: 'window' });
-        for (const client of clients) {
-          client.navigate(client.url);
-        }
-      } catch {}
-    })()
-  );
-});
-`;
-                fs.writeFileSync(swPath, swCleanupCode, 'utf8');
-                const registerSwPath = path.resolve(distDir, 'registerSW.js');
-                if (fs.existsSync(registerSwPath)) {
-                  fs.unlinkSync(registerSwPath);
-                }
+      VitePWA(
+        isApk
+          ? {
+              selfDestroying: true,
+              injectRegister: false,
+              manifest: false,
+              registerType: 'autoUpdate',
+              workbox: {
+                globPatterns: [],
               },
-            },
-          ]
-        : []),
+              devOptions: {
+                enabled: false,
+                type: 'module',
+              },
+            }
+          : {
+              registerType: 'autoUpdate',
+              includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+              manifest: {
+                id: '/',
+                name: 'Shaiya JeClan Mobile',
+                short_name: 'ShaiyaMobile',
+                description: 'Cliente MMO 3D de Shaiya JeClan adaptado para Android y controles táctiles.',
+                theme_color: '#0e0c09',
+                background_color: '#0e0c09',
+                display: 'fullscreen',
+                orientation: 'landscape',
+                start_url: '/',
+                scope: '/',
+                icons: [
+                  {
+                    src: '/pwa-192x192.png',
+                    sizes: '192x192',
+                    type: 'image/png',
+                    purpose: 'any',
+                  },
+                  {
+                    src: '/pwa-512x512.png',
+                    sizes: '512x512',
+                    type: 'image/png',
+                    purpose: 'any',
+                  },
+                  {
+                    src: '/pwa-maskable-512x512.png',
+                    sizes: '512x512',
+                    type: 'image/png',
+                    purpose: 'maskable',
+                  },
+                ],
+              },
+              workbox: {
+                globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+                globIgnores: ['**/assets/aistudio/**'],
+                maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
+                runtimeCaching: [
+                  {
+                    urlPattern: /\/shaiya\/.*\.(bin|ogg|txt)$/i,
+                    handler: 'CacheFirst',
+                    options: {
+                      cacheName: 'shaiya-world-assets',
+                      expiration: {
+                        maxEntries: 600,
+                        maxAgeSeconds: 60 * 60 * 24 * 90,
+                      },
+                      cacheableResponse: {
+                        statuses: [0, 200],
+                      },
+                    },
+                  },
+                  {
+                    urlPattern: /^https:\/\/fonts\.(googleapis|gstatic)\.com\/.*/i,
+                    handler: 'CacheFirst',
+                    options: {
+                      cacheName: 'google-fonts-cache',
+                      expiration: {
+                        maxEntries: 20,
+                        maxAgeSeconds: 60 * 60 * 24 * 365,
+                      },
+                      cacheableResponse: {
+                        statuses: [0, 200],
+                      },
+                    },
+                  },
+                ],
+              },
+              devOptions: {
+                enabled: false,
+                type: 'module',
+              },
+            }
+      ),
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
@@ -77,21 +121,6 @@ self.addEventListener('activate', (event) => {
         },
       },
     ],
-    build: {
-      target: 'esnext',
-      minify: 'esbuild',
-      sourcemap: false,
-      chunkSizeWarningLimit: 2000,
-      rollupOptions: {
-        output: {
-          manualChunks(id) {
-            if (id.includes('node_modules/three')) return 'three';
-            if (id.includes('node_modules/react') || id.includes('node_modules/scheduler')) return 'vendor';
-            return undefined;
-          },
-        },
-      },
-    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

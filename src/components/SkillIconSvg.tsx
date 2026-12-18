@@ -30,143 +30,51 @@ export const ItemSpriteIcon: React.FC<{
   );
 };
 
+const DOCK_PNG_MAP: Record<WindowId | 'chat', { url: string; dualState: boolean }> = {
+  mall: { url: '/shaiya/ui/dock_mall.png', dualState: true },
+  status: { url: '/shaiya/ui/dock_status.png', dualState: true },
+  inventory: { url: '/shaiya/ui/dock_inventory.png', dualState: true },
+  skill: { url: '/shaiya/ui/dock_skill.png', dualState: true },
+  quest: { url: '/shaiya/ui/dock_quest.png', dualState: true },
+  guild: { url: '/shaiya/ui/dock_guild.png', dualState: true },
+  chat: { url: '/shaiya/ui/dock_chat.png', dualState: true },
+  blacksmith: { url: '/shaiya/ui/dock_blacksmith.png', dualState: false },
+  warehouse: { url: '/shaiya/ui/dock_warehouse.png', dualState: false },
+  itemmail: { url: '/shaiya/ui/dock_itemmail.png', dualState: false },
+  options: { url: '/shaiya/ui/dock_options.png', dualState: true },
+};
+
 export const DockButtonIcon: React.FC<{ id: WindowId | 'chat'; active?: boolean }> = ({
   id,
   active,
 }) => {
-  const stroke = active ? '#ffe8a3' : '#d5b36a';
-  const fill = active ? '#f5c451' : '#b88b3c';
-  switch (id) {
-    case 'mall':
-      return (
-        <svg viewBox="0 0 24 24" className="w-[58%] h-[58%]">
-          <path
-            d="M4 9.5L12 5l8 4.5v8.5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V9.5z"
-            fill="#693b1a"
-            stroke={stroke}
-            strokeWidth="1.5"
-          />
-          <path d="M4 9.5h16M12 5v14" stroke={fill} strokeWidth="1.5" />
-          <rect x="10.2" y="10.2" width="3.6" height="3.2" rx="0.6" fill="#ffd970" />
-        </svg>
-      );
-    case 'status':
-      return (
-        <svg viewBox="0 0 24 24" className="w-[58%] h-[58%]">
-          <path
-            d="M6 19v-7a6 6 0 1 1 12 0v7l-4-2-2 2-2-2-4 2z"
-            fill="#474d57"
-            stroke={stroke}
-            strokeWidth="1.5"
-          />
-          <path d="M9 11h6M12 7v8" stroke="#f5c451" strokeWidth="1.4" />
-        </svg>
-      );
-    case 'inventory':
-      return (
-        <svg viewBox="0 0 24 24" className="w-[58%] h-[58%]">
-          <path
-            d="M8 7V5.5A2.5 2.5 0 0 1 10.5 3h3A2.5 2.5 0 0 1 16 5.5V7"
-            fill="none"
-            stroke={stroke}
-            strokeWidth="1.5"
-          />
-          <rect
-            x="5"
-            y="7"
-            width="14"
-            height="13"
-            rx="3"
-            fill="#6d4323"
-            stroke={stroke}
-            strokeWidth="1.5"
-          />
-          <path d="M5 12h14" stroke={fill} strokeWidth="1.4" />
-          <rect x="10.5" y="10.5" width="3" height="3.5" rx="0.5" fill="#f7ce68" />
-        </svg>
-      );
-    case 'skill':
-      return (
-        <svg viewBox="0 0 24 24" className="w-[58%] h-[58%]">
-          <path
-            d="M5 4.5h10a2.5 2.5 0 0 1 2.5 2.5v12.5H7.5A2.5 2.5 0 0 0 5 22V4.5z"
-            fill="#7a2626"
-            stroke={stroke}
-            strokeWidth="1.5"
-          />
-          <path d="M9 9h5M9 12.5h4" stroke="#f8d886" strokeWidth="1.5" strokeLinecap="round" />
-        </svg>
-      );
-    case 'quest':
-      return (
-        <svg viewBox="0 0 24 24" className="w-[58%] h-[58%]">
-          <path
-            d="M7 5h10v14H7z"
-            fill="#8c754b"
-            stroke={stroke}
-            strokeWidth="1.4"
-          />
-          <path d="M12 8v5" stroke="#fff3c4" strokeWidth="1.8" strokeLinecap="round" />
-          <circle cx="12" cy="15.8" r="1.1" fill="#fff3c4" />
-        </svg>
-      );
-    case 'guild':
-      return (
-        <svg viewBox="0 0 24 24" className="w-[58%] h-[58%]">
-          <path
-            d="M6 4h12v11l-6 5-6-5V4z"
-            fill="#5f4a2a"
-            stroke={stroke}
-            strokeWidth="1.5"
-          />
-          <circle cx="12" cy="9.5" r="2.3" fill="#f5c451" />
-        </svg>
-      );
-    case 'chat':
-      return (
-        <svg viewBox="0 0 24 24" className="w-[58%] h-[58%]">
-          <path
-            d="M4.5 6.5A2.5 2.5 0 0 1 7 4h10a2.5 2.5 0 0 1 2.5 2.5v7A2.5 2.5 0 0 1 17 16H10l-4.2 3.5V16A2.5 2.5 0 0 1 4.5 13.5v-7z"
-            fill="#9b7934"
-            stroke="#ffe699"
-            strokeWidth="1.4"
-          />
-          <circle cx="9" cy="10" r="1" fill="#fff5cc" />
-          <circle cx="12" cy="10" r="1" fill="#fff5cc" />
-          <circle cx="15" cy="10" r="1" fill="#fff5cc" />
-        </svg>
-      );
-    case 'blacksmith':
-      return (
-        <svg viewBox="0 0 24 24" className="w-[58%] h-[58%]">
-          <path
-            d="M5 14h14l-1.5 3.5h-11L5 14zm3 3.5h8l1 2.5H7l1-2.5z"
-            fill="#6b7280"
-            stroke={stroke}
-            strokeWidth="1.3"
-          />
-          <path
-            d="M11 4.5l4.5 2-1.8 4.2-4.5-2 1.8-4.2z"
-            fill={fill}
-            stroke={stroke}
-            strokeWidth="1.2"
-          />
-          <path d="M12.5 9.2L8.5 14" stroke="#d4a656" strokeWidth="2" strokeLinecap="round" />
-        </svg>
-      );
-    case 'options':
-      return (
-        <svg viewBox="0 0 24 24" className="w-[58%] h-[58%]">
-          <circle cx="12" cy="12" r="3.2" fill="none" stroke={stroke} strokeWidth="1.8" />
-          <path
-            d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4L18 18M18 6l-1.6 1.6M7.6 16.4L6 18"
-            stroke={stroke}
-            strokeWidth="1.8"
-            strokeLinecap="round"
-          />
-        </svg>
-      );
+  const entry = DOCK_PNG_MAP[id];
+  if (entry.dualState) {
+    return (
+      <span
+        aria-hidden="true"
+        className="w-[78%] h-[78%] block pointer-events-none select-none transition-[filter] duration-150"
+        style={{
+          backgroundImage: `url(${entry.url})`,
+          backgroundSize: '200% 100%',
+          backgroundPosition: active ? '100% 0%' : '0% 0%',
+          backgroundRepeat: 'no-repeat',
+          filter: active ? 'drop-shadow(0 0 4px rgba(255,216,107,0.7))' : undefined,
+        }}
+      />
+    );
   }
+  return (
+    <img
+      src={entry.url}
+      alt=""
+      aria-hidden="true"
+      className="w-[70%] h-[70%] object-contain pointer-events-none select-none"
+      style={{
+        filter: active ? 'brightness(1.2) drop-shadow(0 0 4px rgba(255,216,107,0.7))' : undefined,
+      }}
+    />
+  );
 };
 
 const TileBackdrop: React.FC<{ bg1: string; bg2: string; glow: string }> = ({

@@ -287,6 +287,7 @@ class PvpMultiplayerClient {
     weaponClass?: string;
     shieldUrl?: string | null;
     costumeGlbMeta?: CustomGlbCostumeMeta | null;
+    weaponEnchantLevel?: number;
   }): void {
     if (this.lastJoinPayload) {
       this.lastJoinPayload = {

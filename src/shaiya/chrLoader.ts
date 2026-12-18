@@ -53,6 +53,8 @@ uniform float uBrightness;
 uniform float uContrast;
 uniform float uSaturation;
 uniform vec3 uColorAdj;
+uniform vec3 uEnchantColor;
+uniform float uEnchantGlow;
 
 out vec4 fragColor;
 
@@ -65,6 +67,10 @@ void main() {
   float lum = dot(lit, vec3(0.2126, 0.7152, 0.0722));
   lit = mix(vec3(lum), lit, uSaturation);
   lit *= uColorAdj;
+  if (uEnchantGlow > 0.001) {
+    float edgeBoost = 0.45 + 0.55 * (1.0 - abs(vLight - 0.78));
+    lit = mix(lit, uEnchantColor, clamp(uEnchantGlow * 0.38, 0.0, 0.65)) + uEnchantColor * (uEnchantGlow * edgeBoost * 0.55);
+  }
   lit = clamp(lit, 0.0, 1.0);
   float f = clamp((vDist - 350.0) / 1400.0, 0.0, 1.0);
   fragColor = vec4(mix(lit, uFog, f * f), 1.0);
@@ -1808,6 +1814,7 @@ export class ChrEntityInstance {
   private shieldMat: THREE.ShaderMaterial | null = null;
   private shieldClass = '19';
   private shieldLeft = true;
+  private weaponEnchantLevel = 0;
 
   private tintColor = new THREE.Color(1, 1, 1);
 
@@ -1882,6 +1889,30 @@ export class ChrEntityInstance {
     }
   }
 
+  public setWeaponEnchantLevel(level: number): void {
+    this.weaponEnchantLevel = Math.max(0, Math.min(20, Math.floor(level || 0)));
+    this.applyWeaponEnchantUniform(0);
+  }
+
+  private applyWeaponEnchantUniform(timeSec: number): void {
+    if (!this.weaponMat) return;
+    const lvl = this.weaponEnchantLevel;
+    if (lvl <= 0) {
+      (this.weaponMat.uniforms.uEnchantColor.value as THREE.Vector3).set(0, 0, 0);
+      this.weaponMat.uniforms.uEnchantGlow.value = 0;
+      return;
+    }
+    const pulse = 0.82 + 0.18 * Math.sin(timeSec * (2.6 + lvl * 0.15));
+    const col = this.weaponMat.uniforms.uEnchantColor.value as THREE.Vector3;
+    if (lvl <= 4) col.set(0.28, 0.72, 1.0); // Blue/Ice (+1..+4)
+    else if (lvl <= 8) col.set(0.22, 0.96, 0.56); // Emerald (+5..+8)
+    else if (lvl <= 12) col.set(1.0, 0.82, 0.22); // Gold (+9..+12)
+    else if (lvl <= 16) col.set(1.0, 0.34, 0.18); // Crimson Flame (+13..+16)
+    else col.set(0.84, 0.32, 1.0); // Violet Imperial (+17..+20)
+    const intensity = Math.min(1.45, 0.28 + lvl * 0.058) * pulse;
+    this.weaponMat.uniforms.uEnchantGlow.value = intensity;
+  }
+
   private createHandMesh(
     weapon: WeaponModelData
   ): { mesh: THREE.Mesh; mat: THREE.ShaderMaterial } {
@@ -1901,6 +1932,8 @@ export class ChrEntityInstance {
         uContrast: { value: 1.0 },
         uSaturation: { value: 1.0 },
         uColorAdj: { value: new THREE.Vector3(1, 1, 1) },
+        uEnchantColor: { value: new THREE.Vector3(0, 0, 0) },
+        uEnchantGlow: { value: 0.0 },
       },
     });
     const mesh = new THREE.Mesh(weapon.geometry, mat);
@@ -1927,6 +1960,7 @@ export class ChrEntityInstance {
     this.weaponMesh = mesh;
     this.weaponMat = mat;
     this.group.add(mesh);
+    this.applyWeaponEnchantUniform(0);
   }
 
   public attachShield(shield: WeaponModelData | null, shieldClass = '19', left = true): void {
@@ -2005,6 +2039,8 @@ export class ChrEntityInstance {
           uContrast: { value: 1.0 },
           uSaturation: { value: 1.0 },
           uColorAdj: { value: new THREE.Vector3(1, 1, 1) },
+          uEnchantColor: { value: new THREE.Vector3(0, 0, 0) },
+          uEnchantGlow: { value: 0.0 },
         },
       });
 
@@ -2065,6 +2101,9 @@ export class ChrEntityInstance {
         mulMat4Col(this.world, b * 16, adj, 0, this.boneMatScratch, 0);
         this.weaponMesh.matrix.fromArray(this.boneMatScratch);
         this.weaponMesh.matrixWorldNeedsUpdate = true;
+      }
+      if (this.weaponEnchantLevel > 0) {
+        this.applyWeaponEnchantUniform(timeSec);
       }
     }
 

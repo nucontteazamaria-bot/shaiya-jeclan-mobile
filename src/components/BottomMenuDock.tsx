@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Hammer, LogOut, Shield, Smile, Users } from 'lucide-react';
+import { LogOut, Users } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { EmoteId, WindowId } from '../types/shaiya';
 import { DockButtonIcon } from './SkillIconSvg';
@@ -39,6 +39,7 @@ export const BottomMenuDock: React.FC<BottomMenuDockProps> = ({
     { id: 'skill', label: t('dock.skill'), hotkey: 'K' },
     { id: 'quest', label: t('dock.quest'), hotkey: 'U' },
     { id: 'guild', label: t('dock.guild') },
+    { id: 'blacksmith', label: t('win.blacksmith') },
     { id: 'chat', label: t('chat.openChat') },
     { id: 'options', label: t('dock.options') },
   ];
@@ -74,7 +75,7 @@ export const BottomMenuDock: React.FC<BottomMenuDockProps> = ({
 
       {/* System / Exit & NPC Services Drawer */}
       {systemOpen && (
-        <div className="mb-1 flex flex-col gap-1 p-1.5 rounded-md shaiya-panel border border-[#8e6f38] w-[220px] z-30 shadow-[0_8px_24px_rgba(0,0,0,0.85)]">
+        <div className="mb-1 flex flex-col gap-1 p-1.5 rounded-md shaiya-panel border border-[#8e6f38] w-[228px] z-30 shadow-[0_8px_24px_rgba(0,0,0,0.85)]">
           <div className="text-[10px] uppercase tracking-wider text-[#d9bc7a] font-semibold px-1 pb-0.5 border-b border-[#4b3c23]">
             {t('dock.systemMenuTitle')}
           </div>
@@ -86,7 +87,7 @@ export const BottomMenuDock: React.FC<BottomMenuDockProps> = ({
             }}
             className="min-h-[30px] px-2.5 rounded shaiya-btn text-[10.5px] font-semibold flex items-center gap-2 text-left active:scale-95"
           >
-            <Hammer className="w-3.5 h-3.5 text-[#f6c453] shrink-0" />
+            <img src="/shaiya/ui/dock_blacksmith.png" alt="" aria-hidden="true" className="w-4 h-4 object-contain shrink-0" />
             <span className="truncate">{t('dock.blacksmithItem')}</span>
           </button>
           <button
@@ -97,7 +98,7 @@ export const BottomMenuDock: React.FC<BottomMenuDockProps> = ({
             }}
             className="min-h-[30px] px-2.5 rounded shaiya-btn text-[10.5px] font-semibold flex items-center gap-2 text-left active:scale-95"
           >
-            <Shield className="w-3.5 h-3.5 text-[#fbbf24] shrink-0" />
+            <img src="/shaiya/ui/dock_warehouse.png" alt="" aria-hidden="true" className="w-4 h-4 object-contain shrink-0" />
             <span className="truncate">{t('dock.warehouseItem')}</span>
           </button>
           <button
@@ -108,7 +109,7 @@ export const BottomMenuDock: React.FC<BottomMenuDockProps> = ({
             }}
             className="min-h-[30px] px-2.5 rounded shaiya-btn text-[10.5px] font-semibold flex items-center gap-2 text-left active:scale-95"
           >
-            <Shield className="w-3.5 h-3.5 text-[#86efac] shrink-0" />
+            <img src="/shaiya/ui/dock_itemmail.png" alt="" aria-hidden="true" className="w-4 h-4 object-contain shrink-0" />
             <span className="truncate">{t('dock.itemmailItem')}</span>
           </button>
           <button
@@ -119,7 +120,15 @@ export const BottomMenuDock: React.FC<BottomMenuDockProps> = ({
             }}
             className="min-h-[30px] px-2.5 rounded shaiya-btn text-[10.5px] font-semibold flex items-center gap-2 text-left active:scale-95"
           >
-            <Shield className="w-3.5 h-3.5 text-[#7dd3fc] shrink-0" />
+            <span
+              aria-hidden="true"
+              className="w-4 h-4 shrink-0 inline-block"
+              style={{
+                backgroundImage: 'url(/shaiya/ui/dock_guild.png)',
+                backgroundSize: '200% 100%',
+                backgroundPosition: '0% 0%',
+              }}
+            />
             <span className="truncate">{t('dock.guild')}</span>
           </button>
           <div className="border-t border-[#4b3c23] my-0.5" />
@@ -159,8 +168,8 @@ export const BottomMenuDock: React.FC<BottomMenuDockProps> = ({
         </div>
       )}
 
-      {/* Dock Strip + Gestos + Exit/System button */}
-      <div className="flex items-center gap-0.5 lg:gap-1 px-1 min-[420px]:px-1.5 py-0.5 rounded-full bg-[#15110d]/92 border border-[#7d6233] shadow-[0_4px_16px_rgba(0,0,0,0.75)] max-w-[calc(100vw-16px)]">
+      {/* GameUSA Bottom Menu Strip */}
+      <div className="flex items-center gap-0.5 lg:gap-1 px-1 min-[420px]:px-1.5 py-0.5 rounded-full bg-[#15110d]/95 border border-[#8a6b35] shadow-[0_4px_16px_rgba(0,0,0,0.82),inset_0_1px_0_rgba(255,220,140,0.18)] max-w-[calc(100vw-16px)]">
         {dockItems.map((item) => {
           const isChat = item.id === 'chat';
           const state = isChat
@@ -179,20 +188,21 @@ export const BottomMenuDock: React.FC<BottomMenuDockProps> = ({
                 setEmotesOpen(false);
                 setSystemOpen(false);
                 if (isChat) onToggleChat();
+                else if (item.id === 'blacksmith') onOpenBlacksmith();
                 else onToggleWindow(item.id as WindowId);
               }}
               onMouseEnter={() => setHoveredId(item.id)}
               onMouseLeave={() => setHoveredId(null)}
               title={`${item.label}${item.hotkey ? ` [${item.hotkey}]` : ''}`}
-              className={`relative w-[24px] h-[24px] min-[420px]:w-[28px] min-[420px]:h-[28px] lg:w-[34px] lg:h-[34px] shrink-0 rounded-full flex items-center justify-center border transition-transform active:scale-95 ${
+              className={`relative w-[24px] h-[24px] min-[420px]:w-[27px] min-[420px]:h-[27px] lg:w-[34px] lg:h-[34px] shrink-0 rounded-full flex items-center justify-center border transition-transform active:scale-95 ${
                 isOpen
-                  ? 'bg-gradient-to-b from-[#5d4723] to-[#2e2212] border-[#ebc262] shadow-[0_0_8px_rgba(235,194,98,0.35)]'
+                  ? 'bg-gradient-to-b from-[#5d4723] to-[#2e2212] border-[#ebc262] shadow-[0_0_8px_rgba(235,194,98,0.4)]'
                   : isMinimized
                   ? 'bg-gradient-to-b from-[#3b2f1c] to-[#1d1710] border-[#b48b44]'
                   : 'bg-gradient-to-b from-[#2c2419] to-[#17120c] border-[#6b542b] hover:border-[#c9a14e]'
               }`}
             >
-              <DockButtonIcon id={item.id} active={isOpen || isMinimized} />
+              <DockButtonIcon id={item.id} active={isOpen || isMinimized || hoveredId === item.id} />
 
               {(isOpen || isMinimized) && (
                 <span
@@ -205,7 +215,7 @@ export const BottomMenuDock: React.FC<BottomMenuDockProps> = ({
           );
         })}
 
-        {/* Integrated Gestos button */}
+        {/* Integrated Gestos button (GameUSA PNG sprite) */}
         <button
           type="button"
           onClick={() => {
@@ -215,16 +225,25 @@ export const BottomMenuDock: React.FC<BottomMenuDockProps> = ({
           onMouseEnter={() => setHoveredId('emotes')}
           onMouseLeave={() => setHoveredId(null)}
           title={t('dock.emote.saludo')}
-          className={`relative w-[24px] h-[24px] min-[420px]:w-[28px] min-[420px]:h-[28px] lg:w-[34px] lg:h-[34px] shrink-0 rounded-full flex items-center justify-center border transition-transform active:scale-95 ${
+          className={`relative w-[24px] h-[24px] min-[420px]:w-[27px] min-[420px]:h-[27px] lg:w-[34px] lg:h-[34px] shrink-0 rounded-full flex items-center justify-center border transition-transform active:scale-95 ${
             emotesOpen
-              ? 'bg-gradient-to-b from-[#5d4723] to-[#2e2212] border-[#ebc262] text-[#fde68a]'
-              : 'bg-gradient-to-b from-[#2c2419] to-[#17120c] border-[#6b542b] text-[#d8be84] hover:border-[#c9a14e]'
+              ? 'bg-gradient-to-b from-[#5d4723] to-[#2e2212] border-[#ebc262]'
+              : 'bg-gradient-to-b from-[#2c2419] to-[#17120c] border-[#6b542b] hover:border-[#c9a14e]'
           }`}
         >
-          <Smile className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
+          <span
+            aria-hidden="true"
+            className="w-[74%] h-[74%] block pointer-events-none select-none"
+            style={{
+              backgroundImage: 'url(/shaiya/ui/dock_emotes.png)',
+              backgroundSize: '200% 100%',
+              backgroundPosition: emotesOpen || hoveredId === 'emotes' ? '100% 0%' : '0% 0%',
+              backgroundRepeat: 'no-repeat',
+            }}
+          />
         </button>
 
-        {/* Sistema / Elegir Personaje / Salir del Juego */}
+        {/* Sistema / Servicios / Salir */}
         <button
           type="button"
           onClick={() => {
@@ -234,7 +253,7 @@ export const BottomMenuDock: React.FC<BottomMenuDockProps> = ({
           onMouseEnter={() => setHoveredId('system')}
           onMouseLeave={() => setHoveredId(null)}
           title={t('dock.systemMenuTitle')}
-          className={`relative w-[24px] h-[24px] min-[420px]:w-[28px] min-[420px]:h-[28px] lg:w-[34px] lg:h-[34px] shrink-0 rounded-full flex items-center justify-center border transition-transform active:scale-95 ${
+          className={`relative w-[24px] h-[24px] min-[420px]:w-[27px] min-[420px]:h-[27px] lg:w-[34px] lg:h-[34px] shrink-0 rounded-full flex items-center justify-center border transition-transform active:scale-95 ${
             systemOpen
               ? 'bg-gradient-to-b from-[#7a2923] to-[#3c120e] border-[#f87171] text-[#fee2e2] shadow-[0_0_8px_rgba(248,113,113,0.35)]'
               : 'bg-gradient-to-b from-[#3d1c19] to-[#1d0d0b] border-[#8b453c] text-[#fca5a5] hover:border-[#f87171]'

@@ -35,12 +35,18 @@ export const GoddessBlessingBar: React.FC<GoddessBlessingBarProps> = ({
         className="flex flex-col items-center gap-0.5 px-2 py-0.5 rounded bg-[#14100c]/88 border border-[#7c6335] hover:border-[#e6be69] shadow-md transition-colors"
       >
         <div className="flex items-center gap-1.5 text-[9px] lg:text-[10px] leading-none font-semibold">
-          <span className="text-[#7dd3fc]">{lightShort} {luzPct}%</span>
+          <span className="inline-flex items-center gap-1 text-[#7dd3fc]">
+            <img src="/shaiya/faction_luz.png" alt={lightShort} className="w-3.5 h-3.5 object-contain shrink-0" />
+            <span>{luzPct}%</span>
+          </span>
           <span className="flex items-center gap-0.5 text-[#f7d87c]">
             <Sparkles className="w-2.5 h-2.5 text-[#fde047]" />
             {t('hud.blessingLabel')}
           </span>
-          <span className="text-[#fca5a5]">{furyShort} {furiaPct}%</span>
+          <span className="inline-flex items-center gap-1 text-[#fca5a5]">
+            <span>{furiaPct}%</span>
+            <img src="/shaiya/faction_furia.png" alt={furyShort} className="w-3.5 h-3.5 object-contain shrink-0" />
+          </span>
         </div>
 
         {/* Dual Faction Tug-of-War Gauge */}

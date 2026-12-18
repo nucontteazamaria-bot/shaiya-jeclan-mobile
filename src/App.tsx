@@ -9,6 +9,7 @@ import { MinimapWidget } from './components/MinimapWidget';
 import { NpcDialogModal, WorldMapPortalModal } from './components/NpcPortalModals';
 import { PlayerHudFrame } from './components/PlayerHudFrame';
 import { OfflineIndicator } from './components/PWAInstallButton';
+import { getPvpRankInfo } from './shaiya/pvpRanks';
 import {
   HOTBAR_LAYOUT_STORAGE_KEY,
   loadHotbarLayout,
@@ -70,7 +71,9 @@ import {
 } from './shaiya/glbCostumeStore';
 import { syncPatchMobileFromServer } from './shaiya/patchMobileUpdater';
 import { resolveShaiyaItemMeta } from './shaiya/productListCatalog';
+import { GroundDropEntity, rollDropsForMob } from './shaiya/mobDrops';
 import {
+  ActiveBuff,
   ArmorTier,
   AutoCombatConfig,
   buildDefaultAutoCombatConfig,
@@ -79,6 +82,7 @@ import {
   ChatChannel,
   ChatMessage,
   ChatMessageChannel,
+  computeDerivedCombatStats,
   CustomGlbCostumeMeta,
   DEFAULT_SAVED_CHARACTERS,
   EmoteId,
@@ -94,7 +98,9 @@ import {
   MALL_ITEMS,
   MallItem,
   MinimapMarker,
+  parseConsumableEffect,
   PlayerStats,
+  ProjectedDropTag,
   ProjectedMobTag,
   ProjectedNpcTag,
   ProjectedPortalTag,
@@ -417,7 +423,11 @@ const XSET_ATTR_MAP: Record<string, { idx: number; label: string }> = {
   deaths: { idx: 18, label: 'death' },
 };
 
-function resolveItemKindFromType(itemType: number): InventoryItem['kind'] {
+function resolveItemKindFromType(
+  itemType: number,
+  effect?: number,
+  name = ''
+): InventoryItem['kind'] {
   if (itemType >= 1 && itemType <= 15) return 'weapon';
   if (itemType === 19) return 'shield';
   if (itemType === 16 || itemType === 31 || itemType === 46) return 'helmet';
@@ -437,7 +447,38 @@ function resolveItemKindFromType(itemType: number): InventoryItem['kind'] {
   if (itemType === 120) return 'pet';
   if (itemType === 121) return 'wings';
   if (itemType === 150) return 'costume';
-  if (itemType === 25 || itemType === 44 || itemType === 100) return 'potion_hp';
+  const low = name.toLowerCase();
+  if (itemType === 44) {
+    if (effect === 36 || effect === 58 || effect === 69 || low.includes('martillo') || low.includes('hammer')) {
+      return 'hammer';
+    }
+    return 'consumable';
+  }
+  if (itemType === 25) {
+    if (effect === 2 || low.includes('maná') || low.includes('mana') || low.includes('éxtasis')) return 'potion_mp';
+    if (effect === 3 || low.includes('vigor') || low.includes('resistencia sp')) return 'potion_sp';
+    if (effect === 26 || low.includes('cura perfecta') || low.includes('manzana')) return 'consumable';
+    return 'potion_hp';
+  }
+  if (itemType === 100) {
+    if (effect === 36 || effect === 58 || effect === 69 || low.includes('martillo') || low.includes('hammer')) {
+      return 'hammer';
+    }
+    if (
+      effect === 32 ||
+      effect === 33 ||
+      effect === 34 ||
+      effect === 35 ||
+      effect === 37 ||
+      effect === 39 ||
+      effect === 62 ||
+      low.includes('runa') ||
+      low.includes('piedra')
+    ) {
+      return 'rune';
+    }
+    return 'consumable';
+  }
   return 'utility';
 }
 
@@ -559,6 +600,10 @@ export default function App() {
   const lastAutoHpPotAtRef = useRef<number>(0);
   const lastAutoMpPotAtRef = useRef<number>(0);
   const activeBuffsUntilRef = useRef<Record<string, number>>({});
+  const [activeBuffs, setActiveBuffs] = useState<ActiveBuff[]>([]);
+  const activeBuffsRef = useRef<ActiveBuff[]>([]);
+  activeBuffsRef.current = activeBuffs;
+  const recentlyUsedBagSlotRef = useRef<Record<string, number>>({});
   const [serverMallProducts, setServerMallProducts] = useState<ServerMallProductInfo[]>([]);
   const [itemMailEntries, setItemMailEntries] = useState<ItemMailEntry[]>(() => createStarterItemMail());
   const [warehouseItems, setWarehouseItems] = useState<InventoryItem[]>([]);
@@ -592,6 +637,8 @@ export default function App() {
       : 'mount_unicorn',
     mounted: false,
   }));
+  const livePrefixRef = useRef<CharacterPrefix>(liveAppearance.prefix);
+  livePrefixRef.current = liveAppearance.prefix;
   const [blessingPoints, setBlessingPoints] = useState<{ luz: number; furia: number }>({
     luz: 5240,
     furia: 4760,
@@ -708,6 +755,11 @@ export default function App() {
 
   const [selectedMobId, setSelectedMobId] = useState<number | null>(null);
   const [mobTags, setMobTags] = useState<ProjectedMobTag[]>([]);
+  const [groundDrops, setGroundDrops] = useState<GroundDropEntity[]>([]);
+  const groundDropsRef = useRef<GroundDropEntity[]>([]);
+  groundDropsRef.current = groundDrops;
+  const [dropTags, setDropTags] = useState<ProjectedDropTag[]>([]);
+  const lastServerDropAtRef = useRef<number>(0);
   const [npcTags, setNpcTags] = useState<ProjectedNpcTag[]>([]);
   const [portalTags, setPortalTags] = useState<ProjectedPortalTag[]>([]);
   const [wsRemotePlayers, setWsRemotePlayers] = useState<PlayerNetState[]>([]);
@@ -729,6 +781,8 @@ export default function App() {
             level: wsMatch.level,
             hp: sp.hp === 1800 && wsMatch.hp > 0 ? wsMatch.hp : sp.hp,
             maxHp: sp.maxHp === 1800 && wsMatch.maxHp > 0 ? wsMatch.maxHp : sp.maxHp,
+            kill: sp.kill ?? wsMatch.kill ?? 0,
+            death: sp.death ?? wsMatch.death ?? 0,
           });
         } else {
           byName.set(key, sp);
@@ -941,7 +995,12 @@ export default function App() {
       mountId: getStarterMountForPrefix(resolvedPrefix).mountId,
       mounted: false,
     }));
-  }, [activeSavedChar]);
+    if (networkMode === 'online' && activeSavedChar.name && !activeSavedChar.name.startsWith('Pj_')) {
+      setPlayer((p) =>
+        p.name === activeSavedChar.name ? p : { ...p, name: activeSavedChar.name }
+      );
+    }
+  }, [activeSavedChar, networkMode]);
 
   const applyCharacterToPlayer = useCallback((ch: SavedCharacter) => {
     setPlayerDead(false);
@@ -964,6 +1023,7 @@ export default function App() {
     const kit = getClassSkillKit(opt?.id || ch.optionId || ch.className);
     const isFuryChar = ch.faction === 'furia';
     activeBuffsUntilRef.current = {};
+    setActiveBuffs([]);
     autoSeqIndexRef.current = 0;
     setAutoCombatActive(false);
     setSkills(kit.skills);
@@ -1026,6 +1086,77 @@ export default function App() {
       magicMax: st?.magicMax ?? INITIAL_PLAYER.magicMax,
     });
   }, []);
+
+  const derivedStats = useMemo(
+    () => computeDerivedCombatStats(player, inventory, activeBuffs),
+    [activeBuffs, inventory, player]
+  );
+
+  const displayPlayer = useMemo<PlayerStats>(
+    () => ({
+      ...player,
+      str: derivedStats.str,
+      rec: derivedStats.rec,
+      int: derivedStats.int,
+      wis: derivedStats.wis,
+      dex: derivedStats.dex,
+      luc: derivedStats.luc,
+      atkMin: derivedStats.atkMin,
+      atkMax: derivedStats.atkMax,
+      magicMin: derivedStats.magicMin,
+      magicMax: derivedStats.magicMax,
+      def: derivedStats.def,
+      resist: derivedStats.resist,
+      maxHp: derivedStats.maxHp,
+      maxMp: derivedStats.maxMp,
+      maxSp: derivedStats.maxSp,
+      hp: Math.min(player.hp, derivedStats.maxHp),
+      mp: Math.min(player.mp, derivedStats.maxMp),
+      sp: Math.min(player.sp, derivedStats.maxSp),
+    }),
+    [derivedStats, player]
+  );
+
+  const derivedMaxRef = useRef<{
+    maxHp: number;
+    maxMp: number;
+    maxSp: number;
+    def: number;
+    atkMin: number;
+    atkMax: number;
+    magicMin: number;
+    magicMax: number;
+    wis: number;
+  }>({
+    maxHp: INITIAL_PLAYER.maxHp,
+    maxMp: INITIAL_PLAYER.maxMp,
+    maxSp: INITIAL_PLAYER.maxSp,
+    def: INITIAL_PLAYER.def,
+    atkMin: INITIAL_PLAYER.atkMin,
+    atkMax: INITIAL_PLAYER.atkMax,
+    magicMin: INITIAL_PLAYER.magicMin,
+    magicMax: INITIAL_PLAYER.magicMax,
+    wis: INITIAL_PLAYER.wis,
+  });
+  derivedMaxRef.current = {
+    maxHp: derivedStats.maxHp,
+    maxMp: derivedStats.maxMp,
+    maxSp: derivedStats.maxSp,
+    def: derivedStats.def,
+    atkMin: derivedStats.atkMin,
+    atkMax: derivedStats.atkMax,
+    magicMin: derivedStats.magicMin,
+    magicMax: derivedStats.magicMax,
+    wis: derivedStats.wis,
+  };
+
+  useEffect(() => {
+    setLiveAppearance((prev) =>
+      (prev.weaponEnchantLevel ?? 0) === derivedStats.weaponEnchantLevel
+        ? prev
+        : { ...prev, weaponEnchantLevel: derivedStats.weaponEnchantLevel }
+    );
+  }, [derivedStats.weaponEnchantLevel]);
 
   const showHudToast = useCallback(
     (text: string, tone: 'info' | 'success' | 'warn' | 'error' = 'info', durationMs = 3800) => {
@@ -1138,6 +1269,7 @@ export default function App() {
         appendChat(channel, text, colorMap[channel], sender);
       },
       onStatusNotice: (text) => {
+        sfx.playSystemNotice();
         appendChat('sistema', text, '#facc15');
         showHudToast(text, 'info');
       },
@@ -1231,6 +1363,7 @@ export default function App() {
       onStatsSync: (patch) => {
         setPlayer((p) => ({
           ...p,
+          name: patch.name && patch.name.trim() ? patch.name.trim() : p.name,
           level: patch.level ?? p.level,
           hp: patch.hp ?? p.hp,
           maxHp: patch.maxHp ?? p.maxHp,
@@ -1255,6 +1388,10 @@ export default function App() {
           magicMax: patch.magicMax ?? p.magicMax,
           def: patch.def ?? p.def,
           resist: patch.resist ?? p.resist,
+          kill: patch.kill ?? p.kill,
+          death: patch.death ?? p.death,
+          victory: patch.victory ?? p.victory,
+          defeat: patch.defeat ?? p.defeat,
         }));
       },
       onRemotePlayersSync: (players) => {
@@ -1341,6 +1478,34 @@ export default function App() {
               { ...patch.dstItem!, bag: patch.dstBag, bagSlot: patch.dstSlot, slot: patch.dstSlot },
             ]);
           }
+        } else if (patch.srcBag <= 5 && patch.dstBag <= 5) {
+          setInventory((prev) => {
+            const kept = prev.filter((i) => {
+              const b = i.equipped ? 0 : (i.bag ?? 1);
+              const s = i.bagSlot ?? i.slot ?? 0;
+              return !(b === patch.srcBag && s === patch.srcSlot) && !(b === patch.dstBag && s === patch.dstSlot);
+            });
+            const next = [...kept];
+            if (patch.srcItem) {
+              next.push({
+                ...patch.srcItem,
+                bag: patch.srcBag,
+                bagSlot: patch.srcSlot,
+                slot: patch.srcSlot,
+                equipped: patch.srcBag === 0,
+              });
+            }
+            if (patch.dstItem) {
+              next.push({
+                ...patch.dstItem,
+                bag: patch.dstBag,
+                bagSlot: patch.dstSlot,
+                slot: patch.dstSlot,
+                equipped: patch.dstBag === 0,
+              });
+            }
+            return next;
+          });
         }
       },
       onItemGain: (item) => {
@@ -1355,14 +1520,269 @@ export default function App() {
           '#86efac'
         );
       },
+      onItemUsed: (ev) => {
+        const myCharNum = shaiyaClient.getActiveCharNumId();
+        if (ev.objectId > 0 && myCharNum > 0 && ev.objectId !== myCharNum) return;
+        const key = `${ev.bag}:${ev.slot}`;
+        const localAt = recentlyUsedBagSlotRef.current[key] ?? 0;
+        const alreadyHandledLocally = Date.now() - localAt < 1800;
+        if (alreadyHandledLocally) {
+          delete recentlyUsedBagSlotRef.current[key];
+          return;
+        }
+        setInventory((prev) =>
+          prev.flatMap((i) => {
+            if ((i.bag ?? 1) === ev.bag && (i.bagSlot ?? i.slot ?? 0) === ev.slot) {
+              return ev.count > 0 ? [{ ...i, qty: ev.count }] : [];
+            }
+            return [i];
+          })
+        );
+        const meta = resolveShaiyaItemMeta(ev.type, ev.typeId);
+        const kind = resolveItemKindFromType(ev.type, meta.effect, meta.name);
+        const spec = parseConsumableEffect(ev.type, ev.typeId, meta.effect, kind, meta.name);
+        if (spec.action === 'heal') {
+          setPlayer((p) => ({
+            ...p,
+            hp: spec.fullRestore
+              ? derivedMaxRef.current.maxHp
+              : Math.min(derivedMaxRef.current.maxHp, p.hp + (spec.hpRestore ?? 0)),
+            mp: spec.fullRestore
+              ? derivedMaxRef.current.maxMp
+              : Math.min(derivedMaxRef.current.maxMp, p.mp + (spec.mpRestore ?? 0)),
+            sp: spec.fullRestore
+              ? derivedMaxRef.current.maxSp
+              : Math.min(derivedMaxRef.current.maxSp, p.sp + (spec.spRestore ?? 0)),
+          }));
+          if (spec.fullRestore || (spec.hpRestore ?? 0) > 0) {
+            bridgeRef.current?.spawnHealEffect(
+              spec.fullRestore ? derivedMaxRef.current.maxHp : (spec.hpRestore ?? 0),
+              'item_use'
+            );
+          }
+        } else if (spec.action === 'buff' && spec.buff) {
+          const bSpec = spec.buff;
+          setActiveBuffs((prev) => [
+            ...prev.filter((b) => b.slotGroup !== bSpec.slotGroup),
+            {
+              id: `${bSpec.slotGroup}-${Date.now()}`,
+              name: bSpec.name,
+              category: 'brebaje',
+              slotGroup: bSpec.slotGroup,
+              accent: bSpec.accent,
+              iconSheet: meta.sheet,
+              iconCell: meta.cell,
+              expiresAt: Date.now() + bSpec.durationSec * 1000,
+              bonuses: bSpec.bonuses,
+            },
+          ]);
+          bridgeRef.current?.spawnBuffEffect(bSpec.name, bSpec.accent, bSpec.slotGroup);
+        }
+      },
+      onSkillBuffSync: (ev) => {
+        const myCharNum = shaiyaClient.getActiveCharNumId();
+        if (ev.objectId > 0 && myCharNum > 0 && ev.objectId !== myCharNum) return;
+        if (ev.action === 'keep') {
+          setPlayer((p) => ({
+            ...p,
+            hp: typeof ev.health === 'number' ? Math.min(derivedMaxRef.current.maxHp, ev.health) : p.hp,
+            mp: typeof ev.mana === 'number' ? Math.min(derivedMaxRef.current.maxMp, ev.mana) : p.mp,
+            sp: typeof ev.stamina === 'number' ? Math.min(derivedMaxRef.current.maxSp, ev.stamina) : p.sp,
+          }));
+          return;
+        }
+        if (!ev.skillId) return;
+        const slotGroup = `srv_skill_${ev.skillId}`;
+        if (ev.action === 'remove') {
+          setActiveBuffs((prev) => prev.filter((b) => b.slotGroup !== slotGroup));
+          return;
+        }
+        setActiveBuffs((prev) => {
+          const lv = ev.skillLv ?? 1;
+          return [
+            ...prev.filter((b) => b.slotGroup !== slotGroup),
+            {
+              id: `${slotGroup}-${Date.now()}`,
+              name: `Buff #${ev.skillId} Nv.${lv}`,
+              category: 'skill',
+              slotGroup,
+              accent: '#60a5fa',
+              expiresAt: Date.now() + 180_000,
+              bonuses: { def: 12 * lv, atk: 10 * lv },
+            },
+          ];
+        });
+      },
+      onSkillHealOrBuff: (ev) => {
+        const myCharNum = shaiyaClient.getActiveCharNumId();
+        if (ev.targetId === myCharNum || ev.targetId === 0) {
+          if (ev.healHp > 0 || ev.healMp > 0 || ev.healSp > 0) {
+            sfx.playHeal();
+            setPlayer((p) => ({
+              ...p,
+              hp: Math.min(derivedMaxRef.current.maxHp, p.hp + ev.healHp),
+              mp: Math.min(derivedMaxRef.current.maxMp, p.mp + ev.healMp),
+              sp: Math.min(derivedMaxRef.current.maxSp, p.sp + ev.healSp),
+            }));
+            if (ev.healHp > 0) {
+              bridgeRef.current?.spawnHealEffect(ev.healHp, `srv_${ev.skillId}`);
+            }
+          }
+        } else if (ev.attackerId === myCharNum && ev.healHp > 0) {
+          bridgeRef.current?.playAllyHealFx?.({
+            targetId: `srv-${ev.targetId}`,
+            amount: ev.healHp,
+            isLocalTarget: false,
+          });
+        }
+      },
+      onBlacksmithResult: (ev) => {
+        if (typeof ev.gold === 'number') {
+          setPlayer((p) => ({ ...p, gold: ev.gold! }));
+        }
+        if (!ev.ok) {
+          if (ev.action === 'link' || ev.action === 'enchant' || ev.action === 'extract') {
+            sfx.playLapisAction(false);
+          } else {
+            sfx.playError();
+          }
+          appendChat(
+            'sistema',
+            L(
+              `El Herrero informó un fallo en la operación (${ev.action}).`,
+              `Blacksmith operation failed (${ev.action}).`,
+              `Operația la Fierar a eșuat (${ev.action}).`
+            ),
+            '#fca5a5'
+          );
+          return;
+        }
+        if (ev.action === 'repair' && typeof ev.bag === 'number' && typeof ev.slot === 'number') {
+          sfx.playRepair();
+          setInventory((prev) =>
+            prev.map((i) => {
+              if (ev.bag === 0xff || ((i.equipped ? 0 : (i.bag ?? 1)) === ev.bag && (i.bagSlot ?? i.slot ?? 0) === ev.slot)) {
+                return { ...i, quality: i.maxDurability ?? 500 };
+              }
+              return i;
+            })
+          );
+        } else if (ev.action === 'link' || ev.action === 'extract') {
+          sfx.playLapisAction(true);
+          setInventory((prev) =>
+            prev.flatMap((i) => {
+              const b = i.equipped ? 0 : (i.bag ?? 1);
+              const s = i.bagSlot ?? i.slot ?? 0;
+              if (typeof ev.bag === 'number' && typeof ev.slot === 'number' && b === ev.bag && s === ev.slot && ev.gems) {
+                return [{ ...i, gems: ev.gems }];
+              }
+              if (typeof ev.lapisBag === 'number' && typeof ev.lapisSlot === 'number' && b === ev.lapisBag && s === ev.lapisSlot) {
+                const nextQty = typeof ev.lapisCount === 'number' ? ev.lapisCount : i.qty - 1;
+                return nextQty > 0 ? [{ ...i, qty: nextQty }] : [];
+              }
+              if (typeof ev.matBag === 'number' && typeof ev.matSlot === 'number' && b === ev.matBag && s === ev.matSlot) {
+                const nextQty = typeof ev.matCount === 'number' ? ev.matCount : i.qty - 1;
+                return nextQty > 0 ? [{ ...i, qty: nextQty }] : [];
+              }
+              return [i];
+            })
+          );
+        } else if (ev.action === 'enchant' && typeof ev.bag === 'number' && typeof ev.slot === 'number') {
+          sfx.playLapisAction(true);
+          setInventory((prev) =>
+            prev.flatMap((i) => {
+              const b = i.equipped ? 0 : (i.bag ?? 1);
+              const s = i.bagSlot ?? i.slot ?? 0;
+              if (b === ev.bag && s === ev.slot) {
+                const nextEnchant = typeof ev.enchantLevel === 'number' ? ev.enchantLevel : (i.enchantLevel ?? 0) + 1;
+                return [{ ...i, enchantLevel: nextEnchant, craftName: ev.craftName ?? i.craftName }];
+              }
+              if (typeof ev.lapisBag === 'number' && typeof ev.lapisSlot === 'number' && b === ev.lapisBag && s === ev.lapisSlot) {
+                return i.qty > 1 ? [{ ...i, qty: i.qty - 1 }] : [];
+              }
+              return [i];
+            })
+          );
+        } else if (ev.action === 'recreate' && typeof ev.bag === 'number' && typeof ev.slot === 'number') {
+          sfx.playLapisAction(true);
+          setInventory((prev) =>
+            prev.flatMap((i) => {
+              const b = i.equipped ? 0 : (i.bag ?? 1);
+              const s = i.bagSlot ?? i.slot ?? 0;
+              if (b === ev.bag && s === ev.slot) {
+                return [{ ...i, craftName: ev.craftName ?? i.craftName }];
+              }
+              if (typeof ev.lapisBag === 'number' && typeof ev.lapisSlot === 'number' && b === ev.lapisBag && s === ev.lapisSlot) {
+                return i.qty > 1 ? [{ ...i, qty: i.qty - 1 }] : [];
+              }
+              return [i];
+            })
+          );
+        }
+      },
+      onShopResult: (ev) => {
+        if (typeof ev.gold === 'number') {
+          setPlayer((p) => ({ ...p, gold: ev.gold! }));
+        }
+        if (!ev.ok) {
+          sfx.playError();
+          appendChat(
+            'sistema',
+            L('El mercader rechazó la operación (oro o espacio insuficiente).', 'Merchant rejected transaction.', 'Neguțătorul a respins tranzacția.'),
+            '#f87171'
+          );
+          return;
+        }
+        if (ev.action === 'buy' && ev.item) {
+          sfx.playPurchase();
+          setInventory((prev) => [
+            ...prev.filter((i) => !((i.bag ?? 1) === ev.item!.bag && (i.bagSlot ?? i.slot ?? 0) === ev.item!.bagSlot)),
+            ev.item!,
+          ]);
+        } else if (ev.action === 'sell' && typeof ev.bag === 'number' && typeof ev.slot === 'number') {
+          sfx.playSell();
+          setInventory((prev) =>
+            prev.flatMap((i) => {
+              if ((i.bag ?? 1) === ev.bag && (i.bagSlot ?? i.slot ?? 0) === ev.slot) {
+                const rem = typeof ev.count === 'number' ? ev.count : 0;
+                return rem > 0 ? [{ ...i, qty: rem }] : [];
+              }
+              return [i];
+            })
+          );
+        }
+      },
+      onQuestSync: (ev) => {
+        if (!ev.success) return;
+        const targetId = `q${ev.questId}`;
+        if (ev.action === 'accept') {
+          setQuests((qs) =>
+            qs.map((q) => (q.id === targetId || q.id === String(ev.questId) ? { ...q, status: 'active' } : q))
+          );
+        } else if (ev.action === 'finish') {
+          sfx.playLevelUp();
+          if ((ev.exp ?? 0) > 0 || (ev.gold ?? 0) > 0) {
+            awardPlayerExpAndGold(ev.exp ?? 0, ev.gold ?? 0);
+          }
+          setQuests((qs) =>
+            qs.map((q) =>
+              q.id === targetId || q.id === String(ev.questId)
+                ? { ...q, status: 'turned_in', completed: true }
+                : q
+            )
+          );
+        }
+      },
       onPlayerDamage: (dmgHp, dmgMp, dmgSp) => {
         setPlayer((p) => {
           const nextHp = Math.max(0, p.hp - dmgHp);
           if (nextHp <= 0 && p.hp > 0) {
             setPlayerDead(true);
             setLiveAppearance((ap) => (ap.mounted ? { ...ap, mounted: false } : ap));
-            sfx.playError();
+            sfx.playPlayerDeath(livePrefixRef.current);
             appendChat('sistema', formatUiText(langRef.current, 'msg.diedCombat'), '#f87171');
+          } else if (dmgHp > 0 && nextHp > 0) {
+            sfx.playPlayerHurt(livePrefixRef.current);
           }
           return {
             ...p,
@@ -1377,16 +1797,16 @@ export default function App() {
         setPlayerDead(true);
         setLiveAppearance((ap) => (ap.mounted ? { ...ap, mounted: false } : ap));
         setPlayer((p) => ({ ...p, hp: 0, death: p.death + 1 }));
-        sfx.playError();
+        sfx.playPlayerDeath(livePrefixRef.current);
         appendChat('sistema', formatUiText(langRef.current, 'msg.diedOverlay'), '#f87171');
       },
       onPlayerRevive: (pos) => {
         setPlayerDead(false);
         setPlayer((p) => ({
           ...p,
-          hp: Math.max(Math.round(p.maxHp * 0.5), p.hp),
-          mp: Math.max(Math.round(p.maxMp * 0.5), p.mp),
-          sp: Math.max(Math.round(p.maxSp * 0.5), p.sp),
+          hp: Math.max(Math.round(derivedMaxRef.current.maxHp * 0.5), p.hp),
+          mp: Math.max(Math.round(derivedMaxRef.current.maxMp * 0.5), p.mp),
+          sp: Math.max(Math.round(derivedMaxRef.current.maxSp * 0.5), p.sp),
         }));
         if (pos && Math.abs(pos.x) <= 2048 && Math.abs(pos.z) <= 2048) {
           bridgeRef.current?.teleportTo(pos.x, pos.z);
@@ -1406,11 +1826,11 @@ export default function App() {
       },
       onItemMailTaken: (slot) => {
         setItemMailEntries((prev) => prev.filter((e) => e.slot !== slot));
-        sfx.playPotion();
+        sfx.playPickup();
         appendChat('sistema', formatUiText(langRef.current, 'msg.itemMailTaken', { slot }), '#fde047');
       },
       onWhisper: ({ fromName, text }) => {
-        sfx.playUiClick();
+        sfx.playWhisperNotice();
         if (fromName && fromName.trim()) {
           setLastWhisperTarget({ name: fromName.trim() });
         }
@@ -1423,7 +1843,7 @@ export default function App() {
         showHudToast(`${fromName}: ${text}`, 'info', 3000);
       },
       onDuelInvite: (inv) => {
-        sfx.playUiClick();
+        sfx.playDuelEvent('invite');
         const expiresAt = Date.now() + 11_000;
         setIncomingDuelInvite({
           duelId: `srv-duel-${inv.fromCharId}`,
@@ -1517,7 +1937,7 @@ export default function App() {
                 }
           );
           if (!alreadyActive) {
-            sfx.playLevelUp();
+            sfx.playDuelEvent('start');
             const startMsg = L('⚔ ¡El duelo ha comenzado!', '⚔ The duel has begun!', '⚔ Duelul a început!');
             appendChat('sistema', startMsg, '#f87171');
             showHudToast(startMsg, 'success');
@@ -1583,7 +2003,7 @@ export default function App() {
               appendChat('sistema', winMsg, '#4ade80');
               showHudToast(winMsg, 'success');
             } else {
-              sfx.playError();
+              sfx.playDuelEvent('end');
               const loseMsg = formatUiText(langRef.current, 'msg.duelLost', { name: oppName });
               appendChat('sistema', loseMsg, '#fca5a5');
               showHudToast(loseMsg, 'warn');
@@ -1600,7 +2020,7 @@ export default function App() {
         }
       },
       onPartyInvite: (inv) => {
-        sfx.playUiClick();
+        sfx.playPartyEvent('invite');
         const expiresAt = Date.now() + 30_000;
         setIncomingPartyInvite({
           inviteId: `srv-${inv.isAlliance ? 'raid' : 'party'}-${inv.fromCharId || inv.fromName}`,
@@ -1711,14 +2131,27 @@ export default function App() {
           });
           setSelectedRemotePlayerId(null);
           setWhisperOpen(false);
-          sfx.playSpellCast();
+          sfx.playPartyEvent('join');
           appendChat('grupo', formatUiText(langRef.current, 'msg.partyJoined'), '#6ee7b7');
         }
+      },
+      onZoneDropEnter: (drop) => {
+        lastServerDropAtRef.current = Date.now();
+        sfx.playItemDrop(drop.rarity, drop.isGold);
+        setGroundDrops((prev) => {
+          const next = prev.filter((d) => d.id !== drop.id && Date.now() - d.createdAt < 110_000);
+          return [...next.slice(-38), drop];
+        });
+      },
+      onZoneDropLeave: (objectId) => {
+        setGroundDrops((prev) => prev.filter((d) => d.serverObjectId !== objectId));
       },
       onDisconnected: (reason) => {
         const wasOnline = networkModeRef.current === 'online';
         networkModeRef.current = 'local';
         setNetworkMode('local');
+        setGroundDrops([]);
+        setDropTags([]);
         setSrvRemotePlayers([]);
         setWsRemotePlayers([]);
         setActiveNpc(null);
@@ -1781,10 +2214,10 @@ export default function App() {
       z: overrideZ ?? liveWorldPosRef.current.z,
       yaw: overrideYaw ?? liveWorldPosRef.current.yaw,
       anim: playerDead ? 'DIE_' : overrideAnim,
-      hp: player.hp,
-      maxHp: player.maxHp,
-      atkPower: Math.max(player.atkMax, player.magicMax),
-      defPower: player.def,
+      hp: Math.min(player.hp, derivedStats.maxHp),
+      maxHp: derivedStats.maxHp,
+      atkPower: Math.max(derivedStats.atkMax, derivedStats.magicMax),
+      defPower: derivedStats.def,
       weaponUrl: liveAppearance.weaponUrl,
       weaponClass: liveAppearance.weaponClass,
       shieldUrl: liveAppearance.shieldUrl,
@@ -1794,11 +2227,19 @@ export default function App() {
       wingsId: liveAppearance.wingsId ?? null,
       mountId: liveAppearance.mountId ?? null,
       costumeGlbMeta: liveAppearance.customGlbCostume ?? null,
+      weaponEnchantLevel: derivedStats.weaponEnchantLevel,
       mounted: Boolean(liveAppearance.mounted),
+      kill: player.kill,
+      death: player.death,
       dead: playerDead,
     }),
     [
       activeMapId,
+      derivedStats.atkMax,
+      derivedStats.def,
+      derivedStats.magicMax,
+      derivedStats.maxHp,
+      derivedStats.weaponEnchantLevel,
       liveAppearance.armorTier,
       liveAppearance.costumeId,
       liveAppearance.customGlbCostume,
@@ -1813,13 +2254,11 @@ export default function App() {
       minimapPlayer.x,
       minimapPlayer.yaw,
       minimapPlayer.z,
-      player.atkMax,
       player.className,
-      player.def,
+      player.death,
       player.hp,
+      player.kill,
       player.level,
-      player.magicMax,
-      player.maxHp,
       player.name,
       playerDead,
       playerFaction,
@@ -2350,7 +2789,7 @@ export default function App() {
           setPlayer((p) => ({ ...p, kill: p.kill + 1 }));
           appendChat('sistema', formatUiText(langRef.current, 'msg.duelWon', { name: msg.loserName }), '#4ade80');
         } else {
-          sfx.playError();
+          sfx.playDuelEvent('end');
           appendChat('sistema', formatUiText(langRef.current, 'msg.duelLost', { name: msg.winnerName }), '#fca5a5');
         }
         return;
@@ -2377,7 +2816,7 @@ export default function App() {
           if (msg.killed && !msg.isDuel) {
             setPlayerDead(true);
             setLiveAppearance((ap) => (ap.mounted ? { ...ap, mounted: false } : ap));
-            sfx.playError();
+            sfx.playPlayerDeath(livePrefixRef.current);
             appendChat(
               'sistema',
               formatUiText(langRef.current, 'msg.pvpKilledBy', {
@@ -2388,6 +2827,7 @@ export default function App() {
               '#f87171'
             );
           } else {
+            sfx.playPlayerHurt(livePrefixRef.current);
             appendChat(
               'sistema',
               formatUiText(langRef.current, 'msg.pvpHitBy', {
@@ -2460,7 +2900,7 @@ export default function App() {
       }
 
       if (msg.type === 'party_invited') {
-        sfx.playUiClick();
+        sfx.playPartyEvent('invite');
         setIncomingPartyInvite({
           inviteId: msg.inviteId,
           fromId: msg.fromId,
@@ -2528,12 +2968,12 @@ export default function App() {
         }
         setPartyState((prev) => {
           if (!prev && msg.party) {
-            sfx.playSpellCast();
+            sfx.playPartyEvent('join');
             appendChat('grupo', formatUiText(langRef.current, 'msg.partyJoined'), '#6ee7b7');
           } else if (prev && !msg.party) {
             appendChat('grupo', formatUiText(langRef.current, 'msg.partyDisbanded'), '#fde047');
           } else if (prev && msg.party && !prev.isAlliance && msg.party.isAlliance) {
-            sfx.playSpellCast();
+            sfx.playPartyEvent('join');
             appendChat('grupo', formatUiText(langRef.current, 'msg.alliancePromoted'), '#c4b5fd');
           } else if (prev && msg.party && prev.isAlliance && !msg.party.isAlliance) {
             appendChat('grupo', formatUiText(langRef.current, 'msg.allianceDemoted'), '#6ee7b7');
@@ -2575,7 +3015,7 @@ export default function App() {
             : formatUiText(langRef.current, 'msg.whisperFrom', { name: peerName });
           appendChat('susurro', msg.text, '#f472b6', label);
           if (!isMine) {
-            sfx.playUiClick();
+            sfx.playWhisperNotice();
             showHudToast(`${msg.fromName}: ${msg.text}`, 'info', 3000);
           }
         } else {
@@ -2602,7 +3042,7 @@ export default function App() {
       }
 
       if (msg.type === 'gm_notice') {
-        sfx.playSpellCast();
+        sfx.playSystemNotice();
         const noticeText = `[${msg.global ? 'ANUNCIO GM' : 'GM'} · ${msg.fromName}] ${msg.text}`;
         appendChat('sistema', noticeText, '#facc15');
         showHudToast(noticeText, 'info', 4500);
@@ -2679,6 +3119,7 @@ export default function App() {
       weaponClass: liveAppearance.weaponClass,
       shieldUrl: liveAppearance.shieldUrl ?? null,
       costumeGlbMeta: liveAppearance.customGlbCostume ?? null,
+      weaponEnchantLevel: derivedStats.weaponEnchantLevel,
     });
   }, [
     started,
@@ -2686,10 +3127,11 @@ export default function App() {
     pvpPlayerId,
     player.name,
     player.level,
-    player.maxHp,
-    player.atkMax,
-    player.magicMax,
-    player.def,
+    derivedStats.maxHp,
+    derivedStats.atkMax,
+    derivedStats.magicMax,
+    derivedStats.def,
+    derivedStats.weaponEnchantLevel,
     playerFaction,
     liveAppearance.prefix,
     liveAppearance.weaponUrl,
@@ -2705,10 +3147,12 @@ export default function App() {
     playerDead,
   ]);
 
-  // Cooldown tick & passive regen
+  // Cooldown tick, active buff expiry & passive regen
   useEffect(() => {
     if (!started) return;
+    let tickCount = 0;
     const timer = window.setInterval(() => {
+      tickCount += 1;
       setCooldowns((prev) => {
         const next: Record<string, number> = {};
         let changed = false;
@@ -2723,14 +3167,24 @@ export default function App() {
         return changed ? next : prev;
       });
 
+      if (tickCount % 10 === 0) {
+        const nowMs = Date.now();
+        setActiveBuffs((prev) =>
+          prev.some((b) => b.expiresAt <= nowMs) ? prev.filter((b) => b.expiresAt > nowMs) : prev
+        );
+      }
+
       setPlayer((p) => {
         if (playerDead || p.hp <= 0) return p;
-        if (p.hp >= p.maxHp && p.mp >= p.maxMp && p.sp >= p.maxSp) return p;
+        const maxHp = derivedMaxRef.current.maxHp;
+        const maxMp = derivedMaxRef.current.maxMp;
+        const maxSp = derivedMaxRef.current.maxSp;
+        if (p.hp >= maxHp && p.mp >= maxMp && p.sp >= maxSp) return p;
         return {
           ...p,
-          hp: Math.min(p.maxHp, p.hp + 1),
-          mp: Math.min(p.maxMp, p.mp + 2),
-          sp: Math.min(p.maxSp, p.sp + 2),
+          hp: Math.min(maxHp, p.hp + 1),
+          mp: Math.min(maxMp, p.mp + 2),
+          sp: Math.min(maxSp, p.sp + 2),
         };
       });
     }, 100);
@@ -2823,6 +3277,7 @@ export default function App() {
       }
 
       const skLoc = translateSkill(sk, langRef.current);
+      const skillIndex = skills.findIndex((s) => s.id === sk.id);
 
       if (player.mp < sk.mpCost) {
         sfx.playError();
@@ -2836,7 +3291,7 @@ export default function App() {
       }
 
       if (sk.combatMode === 'heal') {
-        const healed = Math.max(80, (sk.healAmount ?? 180) + Math.round(player.wis * 1.4));
+        const healed = Math.max(80, (sk.healAmount ?? 180) + Math.round(derivedStats.wis * 1.4));
         const allyTarget = selectedRemotePlayerId
           ? remotePlayers.find((p) => p.id === selectedRemotePlayerId)
           : undefined;
@@ -2848,7 +3303,7 @@ export default function App() {
               Boolean(partyState?.members.some((m) => m.id === allyTarget.id)))
         );
         if (allyTarget && canHealAlly) {
-          sfx.playHeal();
+          sfx.playSkillAction('heal', sk.category, liveAppearance.prefix);
           setPlayer((p) => ({
             ...p,
             mp: Math.max(0, p.mp - sk.mpCost),
@@ -2861,7 +3316,8 @@ export default function App() {
               Number.isFinite(allyCharId) && allyCharId > 0 ? allyCharId : null,
               false,
               sk.sqlSkillId,
-              'player'
+              'player',
+              skillIndex
             );
           } else {
             pvpClient.sendAllyHeal(allyTarget.id, healed);
@@ -2870,19 +3326,19 @@ export default function App() {
           setCooldowns((c) => ({ ...c, [skillId]: sk.cooldownSec }));
           return;
         }
-        const nextHp = Math.min(player.maxHp, player.hp + healed);
-        sfx.playHeal();
+        const nextHp = Math.min(derivedStats.maxHp, player.hp + healed);
+        sfx.playSkillAction('heal', sk.category, liveAppearance.prefix);
         setPlayer((p) => ({
           ...p,
           mp: Math.max(0, p.mp - sk.mpCost),
           sp: Math.max(0, p.sp - sk.spCost),
-          hp: Math.min(p.maxHp, p.hp + healed),
+          hp: Math.min(derivedStats.maxHp, p.hp + healed),
         }));
         pvpClient.sendHeal(nextHp);
         skillCooldownUntilRef.current[skillId] = triggerNowMs + sk.cooldownSec * 1000;
         setCooldowns((c) => ({ ...c, [skillId]: sk.cooldownSec }));
         if (networkMode === 'online') {
-          shaiyaClient.sendAttackOrSkill(sk.id, null, false, sk.sqlSkillId, 'player');
+          shaiyaClient.sendAttackOrSkill(sk.id, null, false, sk.sqlSkillId, 'player', skillIndex);
         }
         bridgeRef.current?.spawnHealEffect(healed, sk.id);
         appendChat(
@@ -2894,28 +3350,36 @@ export default function App() {
       }
 
       if (sk.combatMode === 'buff') {
-        sfx.playPotion();
+        sfx.playSkillAction('buff', sk.category, liveAppearance.prefix);
         const defBonus = sk.buffDef ?? 0;
         const atkBonus = sk.buffAtk ?? 0;
         const nowMs = Date.now();
-        const alreadyActive = (activeBuffsUntilRef.current[sk.id] ?? 0) > nowMs;
         activeBuffsUntilRef.current[sk.id] = nowMs + 90_000;
         setPlayer((p) => ({
           ...p,
           mp: Math.max(0, p.mp - sk.mpCost),
           sp: Math.max(0, p.sp - sk.spCost),
-          ...(alreadyActive
-            ? {}
-            : {
-                def: p.def + defBonus,
-                atkMin: p.atkMin + atkBonus,
-                atkMax: p.atkMax + atkBonus,
-              }),
         }));
+        const slotGroup = `skill_${sk.id}`;
+        setActiveBuffs((prev) => [
+          ...prev.filter((b) => b.slotGroup !== slotGroup),
+          {
+            id: `${slotGroup}-${nowMs}`,
+            name: skLoc.name,
+            category: 'skill',
+            slotGroup,
+            accent: sk.accent,
+            expiresAt: nowMs + 90_000,
+            bonuses: {
+              atk: atkBonus,
+              def: defBonus,
+            },
+          },
+        ]);
         skillCooldownUntilRef.current[skillId] = triggerNowMs + sk.cooldownSec * 1000;
         setCooldowns((c) => ({ ...c, [skillId]: sk.cooldownSec }));
         if (networkMode === 'online') {
-          shaiyaClient.sendAttackOrSkill(sk.id, null, false, sk.sqlSkillId, 'player');
+          shaiyaClient.sendAttackOrSkill(sk.id, null, false, sk.sqlSkillId, 'player', skillIndex);
         }
         bridgeRef.current?.spawnBuffEffect(skLoc.name, sk.accent, sk.id);
         const parts: string[] = [];
@@ -2933,6 +3397,7 @@ export default function App() {
       }
 
       if (sk.combatMode === 'portal' || sk.id === 'portal_ciudad' || sk.sqlSkillId === 192) {
+        sfx.playSkillAction('portal', sk.category, liveAppearance.prefix);
         setPlayer((p) => ({ ...p, mp: Math.max(0, p.mp - sk.mpCost) }));
         skillCooldownUntilRef.current[skillId] = triggerNowMs + sk.cooldownSec * 1000;
         setCooldowns((c) => ({ ...c, [skillId]: sk.cooldownSec }));
@@ -2996,8 +3461,8 @@ export default function App() {
 
       const statVal =
         effectiveStyle === 'magic'
-          ? player.magicMin + Math.random() * Math.max(1, player.magicMax - player.magicMin)
-          : player.atkMin + Math.random() * Math.max(1, player.atkMax - player.atkMin);
+          ? derivedStats.magicMin + Math.random() * Math.max(1, derivedStats.magicMax - derivedStats.magicMin)
+          : derivedStats.atkMin + Math.random() * Math.max(1, derivedStats.atkMax - derivedStats.atkMin);
       const dmg = Math.round(sk.damageBase + statVal * 0.45 + Math.random() * 18);
 
       setPlayer((p) => ({
@@ -3013,8 +3478,12 @@ export default function App() {
           selectedMobId,
           hotbarSlots[0] === sk.id,
           sk.sqlSkillId,
-          'mob'
+          'mob',
+          skillIndex
         );
+      }
+      if (hotbarSlots[0] !== sk.id || sk.category !== 'Basic') {
+        sfx.playSkillAction(effectiveStyle, sk.category, liveAppearance.prefix);
       }
       bridgeRef.current?.triggerAttack({
         skillId: sk.id,
@@ -3032,20 +3501,20 @@ export default function App() {
       activeMapId,
       appendChat,
       cooldowns,
+      derivedStats.atkMax,
+      derivedStats.atkMin,
+      derivedStats.magicMax,
+      derivedStats.magicMin,
+      derivedStats.maxHp,
+      derivedStats.wis,
       executeTownRecall,
       hotbarSlots,
       liveAppearance.weaponClass,
       networkMode,
       partyState?.members,
-      player.atkMax,
-      player.atkMin,
       player.hp,
-      player.magicMax,
-      player.magicMin,
-      player.maxHp,
       player.mp,
       player.sp,
-      player.wis,
       playerDead,
       playerFaction,
       remotePlayers,
@@ -3103,6 +3572,7 @@ export default function App() {
         item.bag <= 5 &&
         typeof item.bagSlot === 'number'
       ) {
+        recentlyUsedBagSlotRef.current[`${item.bag}:${item.bagSlot}`] = Date.now();
         shaiyaClient.sendUseItem(item.bag, item.bagSlot);
       }
       setInventory((prev) =>
@@ -3110,16 +3580,26 @@ export default function App() {
           .map((i) => (i.id === item.id ? { ...i, qty: Math.max(0, i.qty - 1) } : i))
           .filter((i) => i.id === 'inv_hp_pot' || i.id === 'inv_mp_pot' || i.id === 'inv_sp_pot' || i.qty > 0)
       );
+      const spec = parseConsumableEffect(item.itemType, item.itemTypeId, item.effect, item.kind, item.name);
+      const hpAmt = spec.hpRestore ?? (kind === 'hp' ? 160 : 0);
+      const mpAmt = spec.mpRestore ?? (kind === 'mp' ? 160 : 0);
+      const spAmt = spec.spRestore ?? (kind === 'sp' ? 180 : kind === 'mp' ? 60 : 0);
       if (kind === 'hp') {
-        pvpClient.sendHeal(Math.min(player.maxHp, player.hp + 140));
+        pvpClient.sendHeal(Math.min(derivedStats.maxHp, player.hp + hpAmt));
       }
       setPlayer((p) => {
-        if (kind === 'hp') return { ...p, hp: Math.min(p.maxHp, p.hp + 140) };
-        if (kind === 'mp') return { ...p, mp: Math.min(p.maxMp, p.mp + 160), sp: Math.min(p.maxSp, p.sp + 60) };
-        return { ...p, sp: Math.min(p.maxSp, p.sp + 150) };
+        if (kind === 'hp') return { ...p, hp: Math.min(derivedStats.maxHp, p.hp + hpAmt) };
+        if (kind === 'mp') {
+          return {
+            ...p,
+            mp: Math.min(derivedStats.maxMp, p.mp + mpAmt),
+            sp: Math.min(derivedStats.maxSp, p.sp + spAmt),
+          };
+        }
+        return { ...p, sp: Math.min(derivedStats.maxSp, p.sp + spAmt) };
       });
     },
-    [L, appendChat, inventory, networkMode, player.hp, player.maxHp]
+    [L, appendChat, derivedStats.maxHp, derivedStats.maxMp, derivedStats.maxSp, inventory, networkMode, player.hp]
   );
 
   const handleToggleMount = useCallback(() => {
@@ -3930,7 +4410,20 @@ export default function App() {
   const equipGearItem = useCallback(
     (item: InventoryItem) => {
       const locName = translateItemName(item.name, langRef.current);
+      const notifyServerEquip = (equipSlot: number, willEquip: boolean) => {
+        if (networkMode !== 'online') return;
+        const bagSlotNum = item.bagSlot ?? item.slot;
+        if (typeof bagSlotNum !== 'number') return;
+        if (willEquip) {
+          shaiyaClient.sendMoveItem(item.bag ?? 1, bagSlotNum, 0, equipSlot);
+        } else {
+          shaiyaClient.sendMoveItem(0, item.slot ?? equipSlot, item.bag && item.bag > 0 ? item.bag : 1, bagSlotNum);
+        }
+      };
+
       if (item.kind === 'weapon' && item.weaponUrl && item.weaponClass) {
+        sfx.playEquipGear();
+        notifyServerEquip(5, true);
         setLiveAppearance((prev) => ({
           ...prev,
           weaponUrl: item.weaponUrl!,
@@ -3945,7 +4438,9 @@ export default function App() {
         return true;
       }
       if (item.kind === 'shield' && item.shieldUrl) {
+        sfx.playEquipGear();
         const nextShield = item.equipped ? undefined : item.shieldUrl;
+        notifyServerEquip(6, Boolean(nextShield));
         setLiveAppearance((prev) => ({
           ...prev,
           shieldUrl: nextShield,
@@ -3965,7 +4460,9 @@ export default function App() {
         return true;
       }
       if (item.kind === 'armor' && item.armorTier) {
+        sfx.playEquipGear();
         const tier: ArmorTier = item.armorTier;
+        notifyServerEquip(1, true);
         setLiveAppearance((prev) => ({
           ...prev,
           armorTier: tier,
@@ -3979,7 +4476,9 @@ export default function App() {
         return true;
       }
       if (item.kind === 'helmet') {
+        sfx.playEquipGear();
         const nextHelmet = !liveAppearance.helmetEnabled;
+        notifyServerEquip(0, nextHelmet);
         setLiveAppearance((prev) => ({
           ...prev,
           helmetEnabled: nextHelmet,
@@ -3998,6 +4497,7 @@ export default function App() {
       }
       if (item.kind === 'pet' && item.petId) {
         const nextPet = liveAppearance.petId === item.petId ? undefined : item.petId;
+        notifyServerEquip(13, Boolean(nextPet));
         setLiveAppearance((prev) => ({ ...prev, petId: nextPet }));
         setInventory((prev) =>
           prev.map((i) =>
@@ -4013,6 +4513,7 @@ export default function App() {
       }
       if (item.kind === 'wings' && item.wingsId) {
         const nextWings = liveAppearance.wingsId === item.wingsId ? undefined : item.wingsId;
+        notifyServerEquip(16, Boolean(nextWings));
         setLiveAppearance((prev) => ({ ...prev, wingsId: nextWings }));
         setInventory((prev) =>
           prev.map((i) =>
@@ -4028,6 +4529,7 @@ export default function App() {
       }
       if (item.kind === 'costume' && item.costumeId) {
         const nextCostume = liveAppearance.costumeId === item.costumeId ? undefined : item.costumeId;
+        notifyServerEquip(15, Boolean(nextCostume));
         setActiveCustomGlbId(null);
         setLiveAppearance((prev) => ({
           ...prev,
@@ -4088,6 +4590,7 @@ export default function App() {
       liveAppearance.mounted,
       liveAppearance.petId,
       liveAppearance.wingsId,
+      networkMode,
       swimming,
     ]
   );
@@ -4379,17 +4882,265 @@ export default function App() {
       useQuickPotion('sp');
       return;
     }
-    sfx.playUiClick();
     if (equipGearItem(item)) return;
+
+    const locName = translateItemName(item.name, langRef.current);
+    if (item.kind === 'consumable' || item.kind === 'rune') {
+      const spec = parseConsumableEffect(item.itemType, item.itemTypeId, item.effect, item.kind, item.name);
+      if (spec.action === 'revive' && !playerDead) {
+        sfx.playUiClick();
+        appendChat(
+          'sistema',
+          L(
+            `${locName}: Solo se consume al estar caído para resucitar en el lugar.`,
+            `${locName}: Used upon death to revive in place.`,
+            `${locName}: Se consumă doar la cădere pentru reînviere.`
+          ),
+          '#fde047'
+        );
+        return;
+      }
+
+      if (
+        networkMode === 'online' &&
+        typeof item.bag === 'number' &&
+        item.bag >= 1 &&
+        item.bag <= 5 &&
+        typeof (item.bagSlot ?? item.slot) === 'number'
+      ) {
+        const useSlot = item.bagSlot ?? item.slot ?? 0;
+        recentlyUsedBagSlotRef.current[`${item.bag}:${useSlot}`] = Date.now();
+        shaiyaClient.sendUseItem(item.bag, useSlot);
+      }
+
+      if (spec.action !== 'none') {
+        setInventory((prev) =>
+          prev.flatMap((i) => {
+            if (i.id !== item.id) return [i];
+            return i.qty > 1 ? [{ ...i, qty: i.qty - 1 }] : [];
+          })
+        );
+      }
+
+      if (spec.action === 'heal') {
+        sfx.playHeal();
+        const nextHp = spec.fullRestore
+          ? derivedStats.maxHp
+          : Math.min(derivedStats.maxHp, player.hp + (spec.hpRestore ?? 0));
+        setPlayer((p) => ({
+          ...p,
+          hp: nextHp,
+          mp: spec.fullRestore
+            ? derivedStats.maxMp
+            : Math.min(derivedStats.maxMp, p.mp + (spec.mpRestore ?? 0)),
+          sp: spec.fullRestore
+            ? derivedStats.maxSp
+            : Math.min(derivedStats.maxSp, p.sp + (spec.spRestore ?? 0)),
+        }));
+        if (spec.fullRestore || (spec.hpRestore ?? 0) > 0) {
+          pvpClient.sendHeal(nextHp);
+          bridgeRef.current?.spawnHealEffect(
+            spec.fullRestore ? derivedStats.maxHp : (spec.hpRestore ?? 0),
+            item.id
+          );
+        }
+        appendChat(
+          'sistema',
+          spec.fullRestore
+            ? L(
+                `★ ${locName}: Salud, Maná y Vigor restaurados al 100%.`,
+                `★ ${locName}: HP, MP and SP fully restored.`,
+                `★ ${locName}: HP, MP și SP refăcute 100%.`
+              )
+            : L(`Usaste ${locName}.`, `Used ${locName}.`, `Ai folosit ${locName}.`),
+          '#4ade80'
+        );
+        return;
+      }
+
+      if (spec.action === 'buff' && spec.buff) {
+        const bSpec = spec.buff;
+        sfx.playPotion();
+        const nowMs = Date.now();
+        setActiveBuffs((prev) => [
+          ...prev.filter((b) => b.slotGroup !== bSpec.slotGroup),
+          {
+            id: `${bSpec.slotGroup}-${nowMs}`,
+            name: locName,
+            category: 'brebaje',
+            slotGroup: bSpec.slotGroup,
+            accent: bSpec.accent,
+            iconSheet: item.spriteSheet,
+            iconCell: item.spriteCell,
+            expiresAt: nowMs + bSpec.durationSec * 1000,
+            bonuses: bSpec.bonuses,
+          },
+        ]);
+        bridgeRef.current?.spawnBuffEffect(locName, bSpec.accent, bSpec.slotGroup);
+        appendChat(
+          'sistema',
+          L(
+            `★ ${locName} activado (${Math.round(bSpec.durationSec / 60)} min).`,
+            `★ ${locName} activated (${Math.round(bSpec.durationSec / 60)} min).`,
+            `★ ${locName} activat (${Math.round(bSpec.durationSec / 60)} min).`
+          ),
+          bSpec.accent
+        );
+        return;
+      }
+
+      if (spec.action === 'revive') {
+        sfx.playHeal();
+        setPlayerDead(false);
+        setPlayer((p) => ({
+          ...p,
+          hp: derivedStats.maxHp,
+          mp: derivedStats.maxMp,
+          sp: derivedStats.maxSp,
+        }));
+        pvpClient.sendRespawn();
+        pvpClient.sendHeal(derivedStats.maxHp);
+        bridgeRef.current?.spawnHealEffect(derivedStats.maxHp, 'revive_rune');
+        appendChat(
+          'sistema',
+          L(
+            `★ ${locName}: Has resucitado en el lugar con 100% de vida.`,
+            `★ ${locName}: Revived in place with full HP.`,
+            `★ ${locName}: Reînviat pe loc cu viață plină.`
+          ),
+          '#4ade80'
+        );
+        return;
+      }
+
+      if (spec.action === 'reset_stats') {
+        sfx.playLevelUp();
+        const opt =
+          RACE_CLASS_OPTIONS.find((o) => o.id === activeSavedChar?.optionId) ??
+          RACE_CLASS_OPTIONS.find(
+            (o) => normalizeStr(o.className) === normalizeStr(player.className) && o.faction === playerFaction
+          );
+        const st = opt?.baseStats;
+        const baseStr = st?.str ?? 12;
+        const baseRec = st?.rec ?? 12;
+        const baseInt = st?.int ?? 12;
+        const baseWis = st?.wis ?? 12;
+        const baseDex = st?.dex ?? 12;
+        const baseLuc = st?.luc ?? 10;
+        setPlayer((p) => {
+          const spent =
+            Math.max(0, p.str - baseStr) +
+            Math.max(0, p.rec - baseRec) +
+            Math.max(0, p.int - baseInt) +
+            Math.max(0, p.wis - baseWis) +
+            Math.max(0, p.dex - baseDex) +
+            Math.max(0, p.luc - baseLuc);
+          const refunded = Math.max(spent, Math.max(0, (p.level - 1) * 7));
+          const maxHpBase = (st?.hp ?? 650) + Math.max(0, p.level - 1) * 35;
+          const maxMpBase = (st?.mp ?? 480) + Math.max(0, p.level - 1) * 28;
+          const maxSpBase = (st?.sp ?? 420) + Math.max(0, p.level - 1) * 24;
+          return {
+            ...p,
+            str: baseStr,
+            rec: baseRec,
+            int: baseInt,
+            wis: baseWis,
+            dex: baseDex,
+            luc: baseLuc,
+            usableStatPoints: p.usableStatPoints + refunded,
+            maxHp: maxHpBase,
+            hp: Math.min(p.hp, maxHpBase),
+            maxMp: maxMpBase,
+            mp: Math.min(p.mp, maxMpBase),
+            maxSp: maxSpBase,
+            sp: Math.min(p.sp, maxSpBase),
+            atkMin: st?.atkMin ?? INITIAL_PLAYER.atkMin,
+            atkMax: st?.atkMax ?? INITIAL_PLAYER.atkMax,
+            magicMin: st?.magicMin ?? INITIAL_PLAYER.magicMin,
+            magicMax: st?.magicMax ?? INITIAL_PLAYER.magicMax,
+            def: INITIAL_PLAYER.def,
+            resist: INITIAL_PLAYER.resist,
+          };
+        });
+        bridgeRef.current?.spawnBuffEffect('Reset Stats', '#facc15', 'reset_stats');
+        appendChat(
+          'sistema',
+          L(
+            `★ ${locName}: Puntos de estado reiniciados y devueltos para reasignar.`,
+            `★ ${locName}: Stat points reset and refunded.`,
+            `★ ${locName}: Punctele de statut au fost resetate.`
+          ),
+          '#fde047'
+        );
+        return;
+      }
+
+      if (spec.action === 'reset_skills') {
+        sfx.playLevelUp();
+        const opt =
+          RACE_CLASS_OPTIONS.find((o) => o.id === activeSavedChar?.optionId) ??
+          RACE_CLASS_OPTIONS.find(
+            (o) => normalizeStr(o.className) === normalizeStr(player.className) && o.faction === playerFaction
+          );
+        const kit = getClassSkillKit(opt?.id || activeSavedChar?.optionId || player.className);
+        const refundedPts = skills.reduce(
+          (sum, sk) => sum + Math.max(0, sk.level - 1) * Math.max(1, sk.pointCost),
+          0
+        );
+        setSkills(kit.skills);
+        setHotbarSlots(kit.hotbar);
+        setPlayer((p) => ({
+          ...p,
+          usableSkillPoints: Math.max(p.usableSkillPoints + refundedPts, Math.max(3, p.level * 3)),
+        }));
+        bridgeRef.current?.spawnBuffEffect('Reset Skills', '#38bdf8', 'reset_skills');
+        appendChat(
+          'sistema',
+          L(
+            `★ ${locName}: Habilidades reiniciadas (+${refundedPts} pts devueltos).`,
+            `★ ${locName}: Skills reset (+${refundedPts} pts refunded).`,
+            `★ ${locName}: Abilități resetate (+${refundedPts} pct returnate).`
+          ),
+          '#38bdf8'
+        );
+        return;
+      }
+
+      if (spec.action === 'open_warehouse') {
+        sfx.playUiClick();
+        openWindow('warehouse');
+        appendChat(
+          'sistema',
+          L(`★ ${locName}: Bodega abierta.`, `★ ${locName}: Warehouse opened.`, `★ ${locName}: Depozit deschis.`),
+          '#93c5fd'
+        );
+        return;
+      }
+
+      if (spec.action === 'recall_town') {
+        sfx.playSpellCast();
+        executeTownRecall();
+        return;
+      }
+    }
+
+    sfx.playUiClick();
     appendChat(
       'sistema',
-      `${translateItemName(item.name, langRef.current)}: ${translateItemDescription(item.description, langRef.current)}`,
+      `${locName}: ${translateItemDescription(item.description, langRef.current)}`,
       '#d9d9d9'
     );
   };
 
   const handleAcceptQuest = (questId: string) => {
-    sfx.playUiClick();
+    sfx.playQuestEvent('accept');
+    const numQId = Number.parseInt(questId.replace(/\D+/g, ''), 10);
+    if (networkMode === 'online' && Number.isFinite(numQId) && numQId > 0) {
+      const npcObjId = activeNpc
+        ? shaiyaClient.resolveServerNpcObjectId(activeNpc.npcType ?? 7, activeNpc.npcTypeId, activeNpc.x, activeNpc.z)
+        : shaiyaClient.getServerNpcObjectId(7);
+      shaiyaClient.sendQuestAccept(npcObjId, numQId);
+    }
     setQuests((qs) =>
       qs.map((q) => (q.id === questId ? { ...q, status: 'active' } : q))
     );
@@ -4403,7 +5154,14 @@ export default function App() {
   const handleCompleteQuest = (questId: string) => {
     const q = quests.find((item) => item.id === questId);
     if (!q) return;
-    sfx.playLevelUp();
+    const numQId = Number.parseInt(questId.replace(/\D+/g, ''), 10);
+    if (networkMode === 'online' && Number.isFinite(numQId) && numQId > 0) {
+      const npcObjId = activeNpc
+        ? shaiyaClient.resolveServerNpcObjectId(activeNpc.npcType ?? 7, activeNpc.npcTypeId, activeNpc.x, activeNpc.z)
+        : shaiyaClient.getServerNpcObjectId(7);
+      shaiyaClient.sendQuestFinish(npcObjId, numQId);
+    }
+    sfx.playQuestEvent('complete');
     awardPlayerExpAndGold(q.rewardExp, q.rewardGold);
 
     setQuests((qs) =>
@@ -4439,6 +5197,16 @@ export default function App() {
       appendChat('sistema', formatUiText(langRef.current, 'msg.noGold'), '#f87171');
       return;
     }
+    const buyQty = shopItem.qty ?? 1;
+    if (networkMode === 'online' && typeof shopItem.npcSlot === 'number') {
+      const npcObjId = activeNpc
+        ? shaiyaClient.resolveServerNpcObjectId(activeNpc.npcType ?? 1, activeNpc.npcTypeId, activeNpc.x, activeNpc.z)
+        : shaiyaClient.getServerNpcObjectId(1);
+      if (npcObjId > 0) {
+        shaiyaClient.sendMerchantBuy(npcObjId, shopItem.npcSlot, buyQty);
+      }
+    }
+
     sfx.playPurchase();
     setPlayer((p) => ({ ...p, gold: p.gold - shopItem.price }));
     const locName = translateItemName(shopItem.name, langRef.current);
@@ -4462,10 +5230,59 @@ export default function App() {
       return;
     }
 
+    const stackableKinds = new Set<InventoryItem['kind']>([
+      'consumable',
+      'rune',
+      'lapis',
+      'lapisia',
+      'hammer',
+    ]);
+    if (stackableKinds.has(shopItem.kind)) {
+      setInventory((prev) => {
+        const existingIdx = prev.findIndex(
+          (i) =>
+            i.kind === shopItem.kind &&
+            ((shopItem.itemType &&
+              shopItem.itemTypeId &&
+              i.itemType === shopItem.itemType &&
+              i.itemTypeId === shopItem.itemTypeId) ||
+              i.name === shopItem.name)
+        );
+        if (existingIdx >= 0) {
+          return prev.map((i, idx) =>
+            idx === existingIdx ? { ...i, qty: i.qty + buyQty } : i
+          );
+        }
+        return [
+          ...prev,
+          {
+            id: `shop-${shopItem.id}-${Date.now()}`,
+            name: shopItem.name,
+            qty: buyQty,
+            itemType: shopItem.itemType,
+            itemTypeId: shopItem.itemTypeId,
+            effect: shopItem.effect,
+            kind: shopItem.kind,
+            description: shopItem.description,
+            accent: shopItem.accent,
+            spriteSheet: shopItem.spriteSheet,
+            spriteCell: shopItem.spriteCell,
+            bag: 1,
+            equipped: false,
+          },
+        ];
+      });
+      appendChat('sistema', formatUiText(langRef.current, 'msg.shopBought', { name: locName }), '#86efac');
+      return;
+    }
+
     const newGear: InventoryItem = {
       id: `shop-${shopItem.id}-${Date.now()}`,
       name: shopItem.name,
-      qty: 1,
+      qty: buyQty,
+      itemType: shopItem.itemType,
+      itemTypeId: shopItem.itemTypeId,
+      effect: shopItem.effect,
       kind: shopItem.kind,
       description: shopItem.description,
       accent: shopItem.accent,
@@ -4481,7 +5298,17 @@ export default function App() {
       equipped: false,
     };
 
-    setInventory((prev) => [...prev, newGear]);
+    const gearSlotMatch = (i: InventoryItem) => i.kind === newGear.kind;
+    const autoEquips =
+      newGear.kind === 'weapon' ||
+      newGear.kind === 'shield' ||
+      newGear.kind === 'armor' ||
+      newGear.kind === 'helmet';
+
+    setInventory((prev) => [
+      ...prev.map((i) => (autoEquips && gearSlotMatch(i) ? { ...i, equipped: false } : i)),
+      autoEquips ? { ...newGear, equipped: true } : newGear,
+    ]);
     // Immediately equip purchased weapon/armor/shield/helmet on live 3D model
     if (newGear.kind === 'weapon' && newGear.weaponUrl && newGear.weaponClass) {
       setLiveAppearance((prev) => ({
@@ -4530,6 +5357,8 @@ export default function App() {
       setWsRemotePlayers([]);
       if (mapChanged) {
         setSrvRemotePlayers([]);
+        setGroundDrops([]);
+        setDropTags([]);
       }
       setActiveNpc(null);
       setPortalModalState({ open: false, activePortalId: null });
@@ -4755,7 +5584,7 @@ export default function App() {
 
   const handleRepairItem = (itemId: string | 'all') => {
     if (itemId === 'all') {
-      sfx.playUiClick();
+      sfx.playRepair();
       if (networkMode === 'online') {
         shaiyaClient.sendRepairItem(0xff, 0xff);
       }
@@ -4771,7 +5600,7 @@ export default function App() {
     }
     const item = inventory.find((i) => i.id === itemId);
     if (!item) return;
-    sfx.playUiClick();
+    sfx.playRepair();
     if (networkMode === 'online') {
       shaiyaClient.sendRepairItem(item.equipped ? 0 : (item.bag ?? 1), item.bagSlot ?? item.slot ?? 0);
     }
@@ -4808,7 +5637,7 @@ export default function App() {
       );
     }
     gems[emptyIdx] = lapis.itemTypeId ?? 1;
-    sfx.playLevelUp();
+    sfx.playLapisAction(true);
     setInventory((prev) =>
       prev.flatMap((i) => {
         if (i.id === equip.id) return [{ ...i, gems }];
@@ -4866,7 +5695,7 @@ export default function App() {
       return g;
     });
     if (extracted.length === 0) return;
-    sfx.playSpellCast();
+    sfx.playLapisAction(true);
     setInventory((prev) => [
       ...prev.flatMap((i) => {
         if (i.id === equip.id) return [{ ...i, gems: nextGems }];
@@ -4900,6 +5729,9 @@ export default function App() {
     }
     const lapisia = lapisiaId ? inventory.find((i) => i.id === lapisiaId) : undefined;
     if (networkMode === 'online' && lapisia) {
+      const npcObjId = activeNpc
+        ? shaiyaClient.resolveServerNpcObjectId(activeNpc.npcType ?? 3, activeNpc.npcTypeId, activeNpc.x, activeNpc.z)
+        : 0;
       shaiyaClient.sendEnchantItem(
         lapisia.bag ?? 1,
         lapisia.bagSlot ?? lapisia.slot ?? 0,
@@ -4907,35 +5739,23 @@ export default function App() {
         0xff,
         0,
         item.equipped ? 0 : (item.bag ?? 1),
-        item.bagSlot ?? item.slot ?? 0
+        item.bagSlot ?? item.slot ?? 0,
+        false,
+        npcObjId
       );
     }
     const chance = Math.max(35, 95 - lvl * 3);
     const success = Math.random() * 100 < chance;
-    setPlayer((p) => {
-      const nextGold = p.gold - cost;
-      if (!success || !item.equipped) return { ...p, gold: nextGold };
-      if (item.kind === 'weapon') {
-        return { ...p, gold: nextGold, atkMin: p.atkMin + 3, atkMax: p.atkMax + 3 };
-      }
-      return { ...p, gold: nextGold, def: p.def + 3 };
-    });
+    setPlayer((p) => ({ ...p, gold: p.gold - cost }));
 
     const locItemName = translateItemName(item.name, langRef.current);
     if (success) {
-      sfx.playLevelUp();
+      sfx.playLapisAction(true);
       const nextLvl = lvl + 1;
       setInventory((prev) =>
         prev.flatMap((i) => {
           if (i.id === itemId) {
-            return [
-              {
-                ...i,
-                enchantLevel: nextLvl,
-                atkBonus: i.kind === 'weapon' ? (i.atkBonus ?? 0) + 3 : i.atkBonus,
-                defBonus: i.kind !== 'weapon' ? (i.defBonus ?? 0) + 3 : i.defBonus,
-              },
-            ];
+            return [{ ...i, enchantLevel: nextLvl }];
           }
           if (lapisia && i.id === lapisia.id) {
             return i.qty > 1 ? [{ ...i, qty: i.qty - 1 }] : [];
@@ -4949,7 +5769,7 @@ export default function App() {
         '#4ade80'
       );
     } else {
-      sfx.playError();
+      sfx.playLapisAction(false);
       if (lapisia) {
         setInventory((prev) =>
           prev.flatMap((i) =>
@@ -4972,6 +5792,12 @@ export default function App() {
       appendChat('sistema', formatUiText(langRef.current, 'msg.bsUnequipToSell'), '#f87171');
       return;
     }
+    if (networkMode === 'online' && typeof (item.bagSlot ?? item.slot) === 'number') {
+      const npcObjId = activeNpc
+        ? shaiyaClient.resolveServerNpcObjectId(activeNpc.npcType ?? 1, activeNpc.npcTypeId, activeNpc.x, activeNpc.z)
+        : 0;
+      shaiyaClient.sendMerchantSell(item.bag ?? 1, item.bagSlot ?? item.slot ?? 0, 1, npcObjId);
+    }
     const price =
       item.sellPrice ??
       (item.kind === 'weapon'
@@ -4981,7 +5807,7 @@ export default function App() {
           : item.kind === 'shield' || item.kind === 'helmet'
             ? 650
             : 120);
-    sfx.playPotion();
+    sfx.playSell();
     setPlayer((p) => ({ ...p, gold: p.gold + price }));
     setInventory((prev) =>
       prev.flatMap((i) => {
@@ -5000,7 +5826,7 @@ export default function App() {
     );
   };
 
-  const handleRecreateItem = (itemId: string) => {
+  const handleRecreateItem = (itemId: string, runeId?: string) => {
     const item = inventory.find((i) => i.id === itemId);
     if (!item) return;
     if (player.gold < 2000) {
@@ -5008,15 +5834,34 @@ export default function App() {
       appendChat('sistema', formatUiText(langRef.current, 'msg.bsNeedGoldRecreate'), '#f87171');
       return;
     }
-    const pool = ['+6 STR', '+6 INT', '+6 REC', '+6 DEX', '+6 WIS', '+5 LUC', '+5 ATK', '+5 DEF'];
+    const rune = runeId ? inventory.find((i) => i.id === runeId) : undefined;
+    if (networkMode === 'online' && rune) {
+      const npcObjId = activeNpc
+        ? shaiyaClient.resolveServerNpcObjectId(activeNpc.npcType ?? 3, activeNpc.npcTypeId, activeNpc.x, activeNpc.z)
+        : 0;
+      shaiyaClient.sendRecreateItem(
+        rune.bag ?? 1,
+        rune.bagSlot ?? rune.slot ?? 0,
+        item.equipped ? 0 : (item.bag ?? 1),
+        item.bagSlot ?? item.slot ?? 0,
+        npcObjId
+      );
+    }
+    const pool = ['+12 STR', '+12 INT', '+12 REC', '+12 DEX', '+12 WIS', '+10 LUC', '+12 ATK', '+12 DEF'];
     const a = pool[Math.floor(Math.random() * pool.length)];
     let b = pool[Math.floor(Math.random() * pool.length)];
-    if (b === a) b = '+120 HP';
+    if (b === a) b = '+280 HP';
     const bonus = `${a}, ${b}`;
     sfx.playSpellCast();
     setPlayer((p) => ({ ...p, gold: p.gold - 2000 }));
     setInventory((prev) =>
-      prev.map((i) => (i.id === itemId ? { ...i, recreateBonus: bonus } : i))
+      prev.flatMap((i) => {
+        if (i.id === itemId) return [{ ...i, recreateBonus: bonus }];
+        if (rune && i.id === rune.id) {
+          return i.qty > 1 ? [{ ...i, qty: i.qty - 1 }] : [];
+        }
+        return [i];
+      })
     );
     appendChat(
       'sistema',
@@ -5083,6 +5928,7 @@ export default function App() {
       setAutoMoveMode('none');
       setAutoCombatActive(false);
       activeBuffsUntilRef.current = {};
+      setActiveBuffs([]);
     }
   }, [playerDead]);
 
@@ -5162,11 +6008,11 @@ export default function App() {
 
   const handlePlayerLocationTick = useCallback(
     (px: number, pz: number) => {
-      if (activeMapId !== 1) return;
       setQuests((prev) => {
         let changed = false;
         const next = prev.map((q) => {
           if (q.status !== 'active' || !q.visitCoord) return q;
+          if (q.visitCoord.mapId != null && q.visitCoord.mapId !== activeMapId) return q;
           const d = Math.hypot(px - q.visitCoord.x, pz - q.visitCoord.z);
           if (d <= q.visitCoord.radius) {
             changed = true;
@@ -5274,6 +6120,21 @@ export default function App() {
     }
     if (verb === '/personaje') {
       void handleExitToCharacterSelect();
+      return;
+    }
+    if (verb === '/char' || verb === '/charoff' || verb === '/charon' || cmd.includes('char off') || cmd.includes('char on')) {
+      const isOff = verb === '/charoff' || cmd.includes('char off');
+      const isOn = verb === '/charon' || cmd.includes('char on');
+      setLiveAppearance((prev) => {
+        const nextWings = isOff || (!prev.wingsId && !isOn) ? 'wings_angel' : (isOn ? undefined : prev.wingsId);
+        const nextCostume = isOff || (!prev.costumeId && !isOn) ? ('costume_paladin' as const) : (isOn ? undefined : prev.costumeId);
+        return {
+          ...prev,
+          wingsId: nextWings,
+          costumeId: nextCostume,
+        };
+      });
+      notifyGm('[GM] Apariencia de personaje GM aplicada (Char Off).', 'success');
       return;
     }
     if (verb === '/clear') {
@@ -5462,7 +6323,7 @@ export default function App() {
         notifyGm(`[GM] Solicitando ${meta.name} (${type}:${typeId}) x${count} al servidor...`, 'info');
         return;
       }
-      const kind = resolveItemKindFromType(type);
+      const kind = resolveItemKindFromType(type, meta.effect, meta.name);
       const newItem: InventoryItem = {
         id: `gm-${type}-${typeId}-${Date.now()}`,
         name: meta.name,
@@ -5918,11 +6779,119 @@ export default function App() {
     appendChat(channel, text, colorMap[channel], player.name);
   };
 
+  const handlePickupDrop = useCallback(
+    (drop: GroundDropEntity) => {
+      sfx.playPickup();
+      setGroundDrops((prev) => prev.filter((d) => d.id !== drop.id));
+      if (networkModeRef.current === 'online' && drop.serverObjectId) {
+        shaiyaClient.sendPickupDrop(drop.serverObjectId);
+        return;
+      }
+      if (drop.isGold) {
+        const goldAmt = Math.max(10, drop.goldAmount ?? 120);
+        awardPlayerExpAndGold(0, goldAmt);
+        appendChat(
+          'sistema',
+          L(
+            `Recogiste ${goldAmt.toLocaleString()} Oro.`,
+            `Picked up ${goldAmt.toLocaleString()} Gold.`,
+            `Ai ridicat ${goldAmt.toLocaleString()} Aur.`
+          ),
+          '#facc15'
+        );
+        return;
+      }
+      const meta = resolveShaiyaItemMeta(drop.type, drop.typeId);
+      const kind = resolveItemKindFromType(drop.type, meta.effect, meta.name);
+      const isStackable =
+        kind === 'potion_hp' ||
+        kind === 'potion_mp' ||
+        kind === 'potion_sp' ||
+        kind === 'consumable' ||
+        kind === 'rune' ||
+        kind === 'lapis' ||
+        kind === 'lapisia' ||
+        kind === 'hammer';
+      setInventory((prev) => {
+        if (isStackable) {
+          const existingIdx = prev.findIndex(
+            (i) => i.itemType === drop.type && i.itemTypeId === drop.typeId
+          );
+          if (existingIdx >= 0) {
+            return prev.map((i, idx) =>
+              idx === existingIdx ? { ...i, qty: i.qty + Math.max(1, drop.qty) } : i
+            );
+          }
+        }
+        const newItem: InventoryItem = {
+          id: `drop-${drop.type}-${drop.typeId}-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          name: meta.name || drop.name,
+          qty: Math.max(1, drop.qty),
+          itemType: drop.type,
+          itemTypeId: drop.typeId,
+          reqLevel: meta.reqLevel,
+          effect: meta.effect,
+          kind,
+          description: `${meta.name || drop.name}${meta.reqLevel > 1 ? ` · Nv.${meta.reqLevel}` : ''}`,
+          accent:
+            drop.rarity === 'boss'
+              ? '#f59e0b'
+              : drop.rarity === 'rare'
+                ? '#38bdf8'
+                : '#e2e8f0',
+          spriteSheet: meta.sheet,
+          spriteCell: meta.cell,
+          bag: 1,
+          sellPrice: meta.buy > 0 ? Math.max(40, Math.floor(meta.buy / 2)) : 120,
+          atkBonus: kind === 'weapon' ? 12 + meta.reqLevel * 2 : undefined,
+          defBonus:
+            kind === 'armor' || kind === 'shield' || kind === 'helmet'
+              ? 8 + meta.reqLevel
+              : undefined,
+          weaponUrl:
+            kind === 'weapon'
+              ? `/shaiya/item_${String(drop.type).padStart(2, '0')}_${drop.type * 1000 + drop.typeId}_${drop.type * 1000 + drop.typeId}.bin`
+              : undefined,
+          weaponClass: kind === 'weapon' ? String(drop.type).padStart(2, '0') : undefined,
+          shieldUrl:
+            kind === 'shield'
+              ? `/shaiya/item_19_${drop.type * 1000 + drop.typeId}_${drop.type * 1000 + drop.typeId}.bin`
+              : undefined,
+          armorTier:
+            kind === 'armor'
+              ? meta.reqLevel >= 40
+                ? '20'
+                : meta.reqLevel >= 15
+                  ? '10'
+                  : '1'
+              : undefined,
+        };
+        return [...prev, newItem];
+      });
+      const locName = translateItemName(meta.name || drop.name, langRef.current);
+      appendChat(
+        'sistema',
+        formatUiText(langRef.current, 'msg.itemGain', {
+          name: locName,
+          qty: drop.qty > 1 ? ` x${drop.qty}` : '',
+        }),
+        drop.rarity === 'boss' ? '#fbbf24' : drop.rarity === 'rare' ? '#60a5fa' : '#86efac'
+      );
+    },
+    [L, appendChat, awardPlayerExpAndGold]
+  );
+
   const handleCombatEvent = useCallback(
     (ev: {
       type: 'hit' | 'kill' | 'miss' | 'no_target' | 'hurt';
       mobId?: number;
       mobName?: string;
+      mobLevel?: number;
+      modelName?: string;
+      mobX?: number;
+      mobZ?: number;
+      isBoss?: boolean;
+      isDungeon?: boolean;
       damage?: number;
       expGain?: number;
       goldGain?: number;
@@ -5943,14 +6912,18 @@ export default function App() {
       } else if (ev.type === 'hurt') {
         setPlayer((p) => {
           if (p.hp <= 0) return p;
-          const nextHp = Math.max(0, p.hp - Math.max(1, (ev.damage ?? 6) - Math.floor(p.def * 0.25)));
+          const nextHp = Math.max(
+            0,
+            p.hp - Math.max(1, (ev.damage ?? 6) - Math.floor(derivedMaxRef.current.def * 0.25))
+          );
           if (nextHp <= 0) {
             setPlayerDead(true);
             setLiveAppearance((ap) => (ap.mounted ? { ...ap, mounted: false } : ap));
-            sfx.playError();
+            sfx.playPlayerDeath(livePrefixRef.current);
             appendChat('sistema', formatUiText(langRef.current, 'msg.diedCombat'), '#f87171');
             return { ...p, hp: 0, death: p.death + 1 };
           }
+          sfx.playPlayerHurt(livePrefixRef.current);
           return { ...p, hp: nextHp };
         });
       } else if (ev.type === 'kill') {
@@ -5970,8 +6943,62 @@ export default function App() {
             exp: expGain.toLocaleString(),
             gold: goldGain.toLocaleString(),
           }),
-          '#4ade80'
+          ev.isBoss ? '#fbbf24' : '#4ade80'
         );
+        if (ev.isBoss) {
+          sfx.playSystemNotice();
+          const bossMsg = L(
+            `★ ¡Jefe derrotado: ${locMob || ev.mobName}! Revisa el botín especial en el suelo.`,
+            `★ Boss defeated: ${locMob || ev.mobName}! Check special loot on the ground.`,
+            `★ Șef învins: ${locMob || ev.mobName}! Verifică prada de pe sol.`
+          );
+          appendChat('sistema', bossMsg, '#fbbf24');
+          showHudToast(bossMsg, 'success', 4200);
+        }
+
+        const recentlyGotServerDrop =
+          networkModeRef.current === 'online' && Date.now() - lastServerDropAtRef.current < 1600;
+        if (!recentlyGotServerDrop && ev.mobX !== undefined && ev.mobZ !== undefined) {
+          const rolled = rollDropsForMob({
+            mobId: ev.mobId ?? 0,
+            name: ev.mobName ?? 'Monstruo',
+            level: ev.mobLevel ?? playerRef.current.level,
+            isBoss: Boolean(ev.isBoss),
+            isDungeon: Boolean(ev.isDungeon),
+          });
+          if (rolled.length > 0) {
+            const nowTs = Date.now();
+            const mapNow = activeMapIdRef.current;
+            const spawnedDrops: GroundDropEntity[] = rolled.map((rd, idx) => {
+              const ang = (idx / Math.max(1, rolled.length)) * Math.PI * 2 + Math.random() * 0.6;
+              const rad = idx === 0 ? 0.35 : 0.6 + Math.random() * 0.55;
+              return {
+                id: `loc-drop-${nowTs}-${idx}-${Math.floor(Math.random() * 9999)}`,
+                mapId: mapNow,
+                x: ev.mobX! + Math.cos(ang) * rad,
+                y: 0,
+                z: ev.mobZ! + Math.sin(ang) * rad,
+                isGold: rd.isGold,
+                goldAmount: rd.goldAmount,
+                type: rd.type,
+                typeId: rd.typeId,
+                qty: rd.qty,
+                name: rd.name,
+                rarity: rd.rarity,
+                createdAt: nowTs,
+                sourceMobName: ev.mobName,
+              };
+            });
+            setGroundDrops((prev) => {
+              const valid = prev.filter((d) => d.mapId === mapNow && nowTs - d.createdAt < 110_000);
+              return [...valid.slice(-36), ...spawnedDrops];
+            });
+            const hasBoss = rolled.some((r) => r.rarity === 'boss');
+            const hasRare = rolled.some((r) => r.rarity === 'rare');
+            const goldOnly = rolled.every((r) => r.isGold);
+            sfx.playItemDrop(hasBoss ? 'boss' : hasRare ? 'rare' : 'normal', goldOnly);
+          }
+        }
         const preview = applyLevelProgression(playerRef.current, expGain, goldGain, 1);
         setPlayer((p) => applyLevelProgression(p, expGain, goldGain, 1).next);
         if (preview.levelsGained > 0) {
@@ -6018,7 +7045,7 @@ export default function App() {
         );
       }
     },
-    [L, appendChat, playerFaction]
+    [L, appendChat, playerFaction, showHudToast]
   );
 
   const hpPotQty = inventory.reduce(
@@ -6088,6 +7115,10 @@ export default function App() {
         resolutionScale={RESOLUTION_SCALE_MAP[resolutionPreset]}
         appearance={liveAppearance}
         quests={quests}
+        playerName={player.name}
+        playerLevel={player.level}
+        playerHp={player.hp}
+        playerMaxHp={player.maxHp}
         onSelectMob={(mobId) => {
           setSelectedMobId(mobId);
           if (mobId !== null) setSelectedRemotePlayerId(null);
@@ -6105,6 +7136,12 @@ export default function App() {
         onPlayerLocationTick={handlePlayerLocationTick}
         onPlayerMove={(x, y, z, yaw, anim, force) => {
           liveWorldPosRef.current = { x, y, z, yaw, mapId: activeMapId };
+          if (liveAppearance.petId && groundDropsRef.current.length > 0) {
+            const nearDrop = groundDropsRef.current.find((d) => Math.hypot(d.x - x, d.z - z) < 6.5);
+            if (nearDrop) {
+              handlePickupDrop(nearDrop);
+            }
+          }
           if (networkMode === 'online') {
             shaiyaClient.sendMove(x, y, z, yaw, activeMapId, anim === 'IDLE' ? 0 : 1);
           }
@@ -6143,13 +7180,15 @@ export default function App() {
           if (networkMode === 'online') {
             const charNumId = resolveServerCharNumId({ id: targetId, name: targetObj?.name });
             if (charNumId > 0) {
-              const sk = skills.find((s) => s.id === req.skillId);
+              const skIdx = skills.findIndex((s) => s.id === req.skillId);
+              const sk = skIdx >= 0 ? skills[skIdx] : undefined;
               shaiyaClient.sendAttackOrSkill(
                 req.skillId,
                 charNumId,
                 hotbarSlots[0] === req.skillId,
                 sk?.sqlSkillId,
-                'player'
+                'player',
+                skIdx >= 0 ? skIdx : undefined
               );
             }
           }
@@ -6165,6 +7204,9 @@ export default function App() {
           }
         }}
         onCombatEvent={handleCombatEvent}
+        groundDrops={groundDrops}
+        onPickupDrop={handlePickupDrop}
+        onProjectedDrops={setDropTags}
         bridgeRef={bridgeRef}
       />
 
@@ -6175,9 +7217,11 @@ export default function App() {
             if (!tag.visible) return null;
             const color = tag.hitRecently
               ? '#fca5a5'
-              : tag.passive
-                ? '#bbf7d0'
-                : levelColorHex(tag.level, player.level);
+              : tag.isBoss
+                ? '#fbbf24'
+                : tag.passive
+                  ? '#bbf7d0'
+                  : levelColorHex(tag.level, player.level);
             const hpPct = Math.max(0, Math.min(100, (tag.hp / tag.maxHp) * 100));
             const distScale = tag.selected
               ? 1
@@ -6198,11 +7242,13 @@ export default function App() {
               >
                 <span
                   style={{ color }}
-                  className="text-[9.5px] leading-none font-medium drop-shadow-[0_1px_2px_rgba(0,0,0,1)] whitespace-nowrap"
+                  className={`${tag.isBoss ? 'text-[10.5px] font-bold px-1.5 py-0.5 rounded bg-black/65 border border-[#f59e0b]/75' : 'text-[9.5px] font-medium'} leading-none drop-shadow-[0_1px_2px_rgba(0,0,0,1)] whitespace-nowrap`}
                 >
-                  {tag.passive
-                    ? translateMobName(tag.name, lang)
-                    : `${translateMobName(tag.name, lang)} ${t('common.levelShort')}${tag.level}`}
+                  {tag.isBoss
+                    ? `♛ [JEFE] ${translateMobName(tag.name, lang)} ${t('common.levelShort')}${tag.level}`
+                    : tag.passive
+                      ? translateMobName(tag.name, lang)
+                      : `${translateMobName(tag.name, lang)} ${t('common.levelShort')}${tag.level}`}
                 </span>
                 {tag.selected && (
                   <>
@@ -6216,6 +7262,34 @@ export default function App() {
                   </>
                 )}
               </div>
+            );
+          })}
+
+          {dropTags.map((dt) => {
+            if (!dt.visible) return null;
+            const dropObj = groundDrops.find((d) => d.id === dt.id);
+            if (!dropObj) return null;
+            const borderCls = dt.isGold
+              ? 'text-[#fde047] bg-black/75 border-[#eab308]/80'
+              : dt.rarity === 'boss'
+                ? 'text-[#fbbf24] bg-[#451a03]/85 border-[#f59e0b]'
+                : dt.rarity === 'rare'
+                  ? 'text-[#7dd3fc] bg-[#082f49]/85 border-[#38bdf8]/80'
+                  : 'text-[#f8fafc] bg-black/70 border-[#94a3b8]/60';
+            return (
+              <button
+                key={`drop-${dt.id}`}
+                type="button"
+                onClick={() => handlePickupDrop(dropObj)}
+                style={{
+                  transform: `translate3d(${dt.screenX}px, ${dt.screenY}px, 0) translate(-50%, -100%)`,
+                }}
+                className={`pointer-events-auto cursor-pointer absolute top-0 left-0 px-1.5 py-0.5 rounded border text-[9px] leading-tight font-semibold shadow whitespace-nowrap hover:brightness-125 ${borderCls}`}
+              >
+                {dt.isGold
+                  ? `🪙 ${(dt.goldAmount ?? 0).toLocaleString()} Oro`
+                  : `✦ ${translateItemName(dt.name, lang)}${(dt.qty ?? 1) > 1 ? ` x${dt.qty}` : ''}`}
+              </button>
             );
           })}
 
@@ -6273,18 +7347,24 @@ export default function App() {
           {remotePlayerTags.map((rt) => {
             if (!rt.visible) return null;
             const hpPct = Math.max(0, Math.min(100, (rt.hp / Math.max(1, rt.maxHp)) * 100));
-            const nameCol = rt.inDuelWithMe
-              ? '#fde047'
-              : rt.inMyParty
-                ? '#4ade80'
-                : rt.isEnemyFaction
-                  ? '#f87171'
-                  : '#60a5fa';
+            const isGm = rt.name.toLowerCase().startsWith('[gm]') || rt.name.toLowerCase().includes('admin');
+            const nameCol = isGm
+              ? '#ffd700'
+              : rt.isMe
+                ? '#ffffff'
+                : rt.inDuelWithMe
+                  ? '#fde047'
+                  : rt.inMyParty
+                    ? '#4ade80'
+                    : rt.isEnemyFaction
+                      ? '#f87171'
+                      : '#60a5fa';
             return (
               <button
                 key={`rp-${rt.id}`}
                 type="button"
                 onClick={() => {
+                  if (rt.isMe) return;
                   sfx.playUiClick();
                   setSelectedMobId(null);
                   setSelectedRemotePlayerId(rt.id);
@@ -6292,36 +7372,52 @@ export default function App() {
                 style={{
                   transform: `translate3d(${rt.screenX}px, ${rt.screenY}px, 0) translate(-50%, -100%)`,
                 }}
-                className="pointer-events-auto absolute top-0 left-0 flex flex-col items-center origin-bottom cursor-pointer"
+                className={`pointer-events-auto absolute top-0 left-0 flex flex-col items-center origin-bottom ${rt.isMe ? 'cursor-default' : 'cursor-pointer'}`}
               >
                 <span
                   style={{ color: nameCol }}
-                  className="text-[10px] leading-none font-bold drop-shadow-[0_1px_2px_rgba(0,0,0,1)] whitespace-nowrap"
+                  className="text-[10px] leading-none font-bold drop-shadow-[0_1px_2px_rgba(0,0,0,1)] whitespace-nowrap flex items-center gap-1 justify-center"
                 >
-                  {rt.inMyParty ? `[${t('world.playersGroupBtn')}] ` : ''}[
-                  {rt.faction === 'luz'
-                    ? L('Luz', 'Light', 'Lumină')
-                    : L('Furia', 'Fury', 'Furie')}
-                  ] {rt.name}
-                  {rt.level > 0 ? ` ${t('common.levelShort')}${rt.level}` : ''}
+                  {(() => {
+                    const rankInfo = getPvpRankInfo(rt.isMe ? player.kill : (rt.kill ?? 0), rt.isMe ? player.death : (rt.death ?? 0));
+                    return rankInfo.badgeUrl ? (
+                      <span className="inline-flex items-center shrink-0" title={`Rango PvP: ${rankInfo.title}`}>
+                        <img
+                          src={rankInfo.badgeUrl}
+                          alt={rankInfo.title}
+                          className="h-3 w-auto object-contain inline-block align-middle drop-shadow"
+                        />
+                      </span>
+                    ) : null;
+                  })()}
+                  <img
+                    src={rt.faction === 'luz' ? '/shaiya/faction_luz.png' : '/shaiya/faction_furia.png'}
+                    alt={rt.faction === 'luz' ? L('Luz', 'Light', 'Lumină') : L('Furia', 'Fury', 'Furie')}
+                    title={rt.faction === 'luz' ? L('Alianza de la Luz', 'Alliance of Light', 'Alianța Luminii') : L('Unión de la Furia', 'Union of Fury', 'Uniunea Furiei')}
+                    className="w-3.5 h-3.5 object-contain shrink-0 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]"
+                  />
+                  {rt.isMe ? '' : (rt.inMyParty ? `[${t('world.playersGroupBtn')}] ` : '')}
+                  {rt.isMe ? player.name : rt.name}
                 </span>
-                {(rt.selected || rt.inDuelWithMe || rt.inMyParty || rt.isEnemyFaction) && (
+                {(rt.isMe || rt.selected || rt.inDuelWithMe || rt.inMyParty || rt.isEnemyFaction) && (
                   <div className="w-14 h-1.5 bg-black/85 border border-[#7c653b] mt-0.5 overflow-hidden">
                     <div
                       className={`h-full ${
-                        rt.inDuelWithMe
-                          ? 'bg-[#eab308]'
-                          : rt.inMyParty
-                            ? 'bg-[#22c55e]'
-                            : rt.isEnemyFaction
-                              ? 'bg-[#ef4444]'
-                              : 'bg-[#3b82f6]'
+                        rt.isMe
+                          ? 'bg-[#3b82f6]'
+                          : rt.inDuelWithMe
+                            ? 'bg-[#eab308]'
+                            : rt.inMyParty
+                              ? 'bg-[#22c55e]'
+                              : rt.isEnemyFaction
+                                ? 'bg-[#ef4444]'
+                                : 'bg-[#3b82f6]'
                       }`}
                       style={{ width: `${hpPct}%` }}
                     />
                   </div>
                 )}
-                {rt.selected && (
+                {rt.selected && !rt.isMe && (
                   <span className="text-[9px] text-[#ffd86b] leading-none mt-0.5">▼</span>
                 )}
               </button>
@@ -6556,10 +7652,36 @@ export default function App() {
             <div className="flex items-start justify-between gap-1.5 lg:gap-2">
               <div className="flex flex-col items-start gap-1 shrink-0">
                 <PlayerHudFrame
-                  player={player}
+                  player={displayPlayer}
                   prefix={liveAppearance.prefix}
                   onClickPortrait={() => toggleWindow('status')}
                 />
+
+                {/* Active Brebajes & Buffs Strip */}
+                {activeBuffs.length > 0 && (
+                  <div className="pointer-events-auto flex flex-wrap gap-1 max-w-[235px]">
+                    {activeBuffs.slice(0, 8).map((buff) => {
+                      const remSec = Math.max(0, Math.ceil((buff.expiresAt - Date.now()) / 1000));
+                      const label =
+                        remSec >= 60 ? `${Math.ceil(remSec / 60)}m` : `${remSec}s`;
+                      return (
+                        <div
+                          key={buff.id}
+                          title={buff.name}
+                          className="flex items-center gap-1 rounded bg-[#13110c]/92 border px-1.5 py-0.5 text-[9.5px] font-semibold shadow"
+                          style={{ borderColor: buff.accent, color: '#f3f4f6' }}
+                        >
+                          <span
+                            className="inline-block h-1.5 w-1.5 rounded-full shrink-0"
+                            style={{ backgroundColor: buff.accent }}
+                          />
+                          <span className="truncate max-w-[82px]">{buff.name}</span>
+                          <span className="text-[8.5px] font-mono text-[#fde68a]">{label}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {/* Party / Alliance Member HUD */}
                 {partyState && partyState.members.length > 1 && (
@@ -6730,8 +7852,8 @@ export default function App() {
                     barPage={barPage}
                     collapsed={barCollapsed}
                     cooldowns={cooldowns}
-                    playerMp={player.mp}
-                    playerSp={player.sp}
+                    playerMp={displayPlayer.mp}
+                    playerSp={displayPlayer.sp}
                     layout={hotbarLayout}
                     onChangeLayout={setHotbarLayout}
                     onTogglePage={() => setBarPage((p) => (p === 1 ? 2 : 1))}
@@ -6910,18 +8032,24 @@ export default function App() {
                                     className="rounded bg-black/55 border border-[#4c3e25] px-2 py-1 space-y-1"
                                   >
                                     <div className="flex items-center justify-between gap-1 text-[10.5px]">
-                                      <div className="flex items-center gap-1 min-w-0">
-                                        <span
-                                          className={`text-[8.5px] font-bold px-1 rounded ${
-                                            rp.faction === 'luz'
-                                              ? 'bg-[#1e3a8a] text-[#bfdbfe]'
-                                              : 'bg-[#7f1d1d] text-[#fecaca]'
-                                          }`}
-                                        >
-                                          {rp.faction === 'luz'
-                                            ? L('LUZ', 'LIGHT', 'LUM')
-                                            : L('FUR', 'FURY', 'FUR')}
-                                        </span>
+                                      <div className="flex items-center gap-1.5 min-w-0">
+                                        <img
+                                          src={rp.faction === 'luz' ? '/shaiya/faction_luz.png' : '/shaiya/faction_furia.png'}
+                                          alt={rp.faction === 'luz' ? L('Luz', 'Light', 'Lumină') : L('Furia', 'Fury', 'Furie')}
+                                          title={rp.faction === 'luz' ? L('Alianza de la Luz', 'Alliance of Light', 'Alianța Luminii') : L('Unión de la Furia', 'Union of Fury', 'Uniunea Furiei')}
+                                          className="w-4 h-4 object-contain shrink-0"
+                                        />
+                                        {(() => {
+                                          const rankInfo = getPvpRankInfo(rp.kill ?? 0, rp.death ?? 0);
+                                          return rankInfo.badgeUrl ? (
+                                            <img
+                                              src={rankInfo.badgeUrl}
+                                              alt={rankInfo.title}
+                                              title={`Rango PvP: ${rankInfo.title}`}
+                                              className="h-3 w-auto object-contain shrink-0"
+                                            />
+                                          ) : null;
+                                        })()}
                                         <span className="font-bold text-[#f3ead3] truncate">
                                           {rp.name}
                                         </span>
@@ -7044,18 +8172,13 @@ export default function App() {
                                     className="rounded bg-black/55 border border-[#374151] px-2 py-1 space-y-1"
                                   >
                                     <div className="flex items-center justify-between gap-1 text-[10.5px]">
-                                      <div className="flex items-center gap-1 min-w-0">
-                                        <span
-                                          className={`text-[8.5px] font-bold px-1 rounded ${
-                                            op.faction === 'luz'
-                                              ? 'bg-[#1e3a8a] text-[#bfdbfe]'
-                                              : 'bg-[#7f1d1d] text-[#fecaca]'
-                                          }`}
-                                        >
-                                          {op.faction === 'luz'
-                                            ? L('LUZ', 'LIGHT', 'LUM')
-                                            : L('FUR', 'FURY', 'FUR')}
-                                        </span>
+                                      <div className="flex items-center gap-1.5 min-w-0">
+                                        <img
+                                          src={op.faction === 'luz' ? '/shaiya/faction_luz.png' : '/shaiya/faction_furia.png'}
+                                          alt={op.faction === 'luz' ? L('Luz', 'Light', 'Lumină') : L('Furia', 'Fury', 'Furie')}
+                                          title={op.faction === 'luz' ? L('Alianza de la Luz', 'Alliance of Light', 'Alianța Luminii') : L('Unión de la Furia', 'Union of Fury', 'Uniunea Furiei')}
+                                          className="w-4 h-4 object-contain shrink-0"
+                                        />
                                         <span className="font-bold text-[#f3ead3] truncate">
                                           {op.name}
                                         </span>
@@ -7128,8 +8251,8 @@ export default function App() {
                   barPage={barPage}
                   collapsed={barCollapsed}
                   cooldowns={cooldowns}
-                  playerMp={player.mp}
-                  playerSp={player.sp}
+                  playerMp={displayPlayer.mp}
+                  playerSp={displayPlayer.sp}
                   layout={hotbarLayout}
                   onChangeLayout={setHotbarLayout}
                   onTogglePage={() => setBarPage((p) => (p === 1 ? 2 : 1))}
@@ -7148,8 +8271,8 @@ export default function App() {
                 barPage={barPage}
                 collapsed={barCollapsed}
                 cooldowns={cooldowns}
-                playerMp={player.mp}
-                playerSp={player.sp}
+                playerMp={displayPlayer.mp}
+                playerSp={displayPlayer.sp}
                 layout={hotbarLayout}
                 onChangeLayout={setHotbarLayout}
                 onTogglePage={() => setBarPage((p) => (p === 1 ? 2 : 1))}
@@ -7244,17 +8367,23 @@ export default function App() {
                     <div className="flex flex-wrap items-center gap-2">
                       <div className="flex flex-col min-w-[140px]">
                         <div className="flex items-center gap-1.5">
-                          <span
-                            className={`text-[9px] font-bold px-1 py-0.2 rounded ${
-                              selectedRemotePlayer.faction === 'luz'
-                                ? 'bg-[#1e3a8a] text-[#bfdbfe]'
-                                : 'bg-[#7f1d1d] text-[#fecaca]'
-                            }`}
-                          >
-                            {selectedRemotePlayer.faction === 'luz'
-                              ? L('LUZ', 'LIGHT', 'LUMINĂ')
-                              : L('FURIA', 'FURY', 'FURIE')}
-                          </span>
+                          <img
+                            src={selectedRemotePlayer.faction === 'luz' ? '/shaiya/faction_luz.png' : '/shaiya/faction_furia.png'}
+                            alt={selectedRemotePlayer.faction === 'luz' ? L('Luz', 'Light', 'Lumină') : L('Furia', 'Fury', 'Furie')}
+                            title={selectedRemotePlayer.faction === 'luz' ? L('Alianza de la Luz', 'Alliance of Light', 'Alianța Luminii') : L('Unión de la Furia', 'Union of Fury', 'Uniunea Furiei')}
+                            className="w-4 h-4 object-contain shrink-0"
+                          />
+                          {(() => {
+                            const rankInfo = getPvpRankInfo(selectedRemotePlayer.kill ?? 0, selectedRemotePlayer.death ?? 0);
+                            return rankInfo.badgeUrl ? (
+                              <img
+                                src={rankInfo.badgeUrl}
+                                alt={rankInfo.title}
+                                title={`Rango PvP: ${rankInfo.title}`}
+                                className="h-3.5 w-auto object-contain shrink-0"
+                              />
+                            ) : null;
+                          })()}
                           <span className="text-xs font-bold text-[#f3ead3]">
                             {selectedRemotePlayer.name}
                           </span>
@@ -7619,7 +8748,7 @@ export default function App() {
         <GameWindows
           windowStates={windowStates}
           zOrder={zOrder}
-          player={player}
+          player={displayPlayer}
           appearance={liveAppearance}
           networkMode={networkMode}
           activeMapId={activeMapId}

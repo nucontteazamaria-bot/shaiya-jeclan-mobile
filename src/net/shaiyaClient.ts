@@ -21,6 +21,7 @@ import {
   centeredCoordsToServer,
   serverCoordsToCentered,
 } from '../shaiya/npcPortalData';
+import type { DropRarity, GroundDropEntity } from '../shaiya/mobDrops';
 import { loadShaiyaEndpoint, ShaiyaEndpointConfig } from './shaiyaConfig';
 import {
   Aes128CtrStream,
@@ -52,6 +53,7 @@ export interface ShaiyaLoginSession {
 }
 
 export interface ShaiyaStatsSyncPatch {
+  name?: string;
   level?: number;
   hp?: number;
   maxHp?: number;
@@ -76,6 +78,10 @@ export interface ShaiyaStatsSyncPatch {
   wis?: number;
   dex?: number;
   luc?: number;
+  kill?: number;
+  death?: number;
+  victory?: number;
+  defeat?: number;
 }
 
 export interface ShaiyaClientEvents {
@@ -108,6 +114,67 @@ export interface ShaiyaClientEvents {
   onPlayerDamage?: (dmgHp: number, dmgMp: number, dmgSp: number) => void;
   onPlayerDeath?: (killerId?: number) => void;
   onPlayerRevive?: (pos?: { x: number; y: number; z: number }) => void;
+  onItemUsed?: (ev: {
+    objectId: number;
+    bag: number;
+    slot: number;
+    type: number;
+    typeId: number;
+    count: number;
+  }) => void;
+  onSkillBuffSync?: (ev: {
+    action: 'set' | 'remove' | 'keep';
+    objectId: number;
+    skillId?: number;
+    skillLv?: number;
+    health?: number;
+    mana?: number;
+    stamina?: number;
+  }) => void;
+  onSkillHealOrBuff?: (ev: {
+    attackerId: number;
+    targetId: number;
+    skillId: number;
+    skillLv: number;
+    healHp: number;
+    healMp: number;
+    healSp: number;
+  }) => void;
+  onBlacksmithResult?: (ev: {
+    action: 'repair' | 'link' | 'extract' | 'enchant' | 'recreate';
+    ok: boolean;
+    bag?: number;
+    slot?: number;
+    craftName?: string;
+    enchantLevel?: number;
+    gold?: number;
+    lapisBag?: number;
+    lapisSlot?: number;
+    lapisCount?: number;
+    matBag?: number;
+    matSlot?: number;
+    matCount?: number;
+    gems?: number[];
+  }) => void;
+  onShopResult?: (ev: {
+    action: 'buy' | 'sell';
+    ok: boolean;
+    bag?: number;
+    slot?: number;
+    type?: number;
+    typeId?: number;
+    count?: number;
+    item?: InventoryItem;
+    gold?: number;
+  }) => void;
+  onQuestSync?: (ev: {
+    action: 'accept' | 'finish';
+    npcId: number;
+    questId: number;
+    success: boolean;
+    exp?: number;
+    gold?: number;
+  }) => void;
   onMallPointsSync?: (points: number) => void;
   onMallCatalogSync?: (points: number, products: ServerMallProductInfo[]) => void;
   onItemMailSync?: (entries: ItemMailEntry[]) => void;
@@ -159,6 +226,17 @@ export interface ShaiyaClientEvents {
       mapId: number;
     }>;
   }) => void;
+  onZoneDropEnter?: (drop: GroundDropEntity) => void;
+  onZoneDropLeave?: (objectId: number) => void;
+  onServerMobsSync?: (mobs: ServerMobZoneState[]) => void;
+}
+
+export interface ServerMobZoneState {
+  objectId: number;
+  mobId: number;
+  x: number;
+  z: number;
+  hp?: number;
 }
 
 interface PendingWaiter {
@@ -188,16 +266,21 @@ const OP_CHAR_RETURN_SELECT = 0x0107;
 const OP_CHAR_SKILLS = 0x0108;
 const OP_ACCOUNT_FACTION = 0x0109;
 
+const OP_CHAR_WEAPON_STEP = 0x0116;
+const OP_GUILD_CHAR_NAME = 0x0117;
+
 const OP_ZONE_ENTER = 0x0201;
 const OP_ZONE_LEAVE = 0x0202;
 const OP_ITEM_MOVE = 0x0204;
 const OP_ITEM_GAIN = 0x0205;
+const OP_ITEM_DROP = 0x0206;
 const OP_EXP_GAIN = 0x0207;
 const OP_STAT_ALLOCATE = 0x0208;
 const OP_SKILL_UPGRADE = 0x0209;
 const OP_PORTAL_USE = 0x020a;
 const OP_MAP_TELEPORT = 0x020b;
 const OP_GATEKEEPER_TELEPORT = 0x020c;
+const OP_KILL_COUNT = 0x020e;
 const OP_DUEL_INVITE = 0x2401;
 const OP_DUEL_RESPONSE = 0x2402;
 const OP_DUEL_START = 0x2403;
@@ -208,22 +291,33 @@ const OP_DUEL_ABORT = 0x2408;
 const OP_DUEL_READY = 0x2409;
 
 const OP_PLAYER_SPAWN = 0x0303;
+const OP_MOB_HEALTH = 0x0305;
+const OP_ZONE_ITEM_ENTER = 0x0401;
+const OP_ZONE_ITEM_LEAVE = 0x0402;
 const OP_PLAYER_MOVE = 0x0501;
 const OP_PLAYER_ATTACK_PVP = 0x0502;
 const OP_PLAYER_ATTACK = 0x0503;
 const OP_PLAYER_DEATH = 0x0504;
 const OP_PLAYER_REVIVE = 0x0505;
+const OP_CHAR_EQUIPMENT = 0x0507;
 const OP_CHAR_LEVEL_UP = 0x0508;
 const OP_PLAYER_USE_ITEM = 0x050a;
 const OP_MAX_STAT_UPDATE = 0x050b;
+const OP_SKILL_SET = 0x050d;
+const OP_SKILL_REMOVE = 0x050e;
+const OP_SKILL_KEEP = 0x050f;
 const OP_PLAYER_SKILL = 0x0511;
 const OP_PLAYER_SKILL_MOB = 0x0517;
 const OP_MAX_STATS_INIT = 0x0521;
+const OP_USER_KILL_INFO = 0x0522;
 const OP_PLAYER_STATS = 0x0526;
 const OP_SKILL_REJECT = 0x0527;
 const OP_PLAYER_REBIRTH = 0x0553;
 const OP_ITEM_REPAIR = 0x0554;
 const OP_TOWN_RECALL = 0x0556;
+const OP_MOB_ENTER = 0x0601;
+const OP_MOB_LEAVE = 0x0602;
+const OP_MOB_MOVE = 0x0603;
 const OP_SKILL_DAMAGE = 0x0605;
 
 const OP_MERCHANT_BUY = 0x0702;
@@ -231,6 +325,7 @@ const OP_MERCHANT_SELL = 0x0703;
 const OP_LINK_LAPIS = 0x0801;
 const OP_EXTRACT_LAPIS = 0x0802;
 const OP_ENCHANT_ITEM = 0x0805;
+const OP_ITEM_RECREATE = 0x0806;
 const OP_QUEST_ACCEPT = 0x0902;
 const OP_QUEST_FINISH = 0x0903;
 const OP_NPC_ENTER = 0x0e01;
@@ -419,6 +514,12 @@ function mapServerItemKind(
   if ((type === 44 || type === 100) && (effect === 36 || effect === 58 || effect === 69)) {
     return 'hammer';
   }
+  if (
+    type === 100 &&
+    (effect === 37 || effect === 34 || effect === 33 || effect === 35 || effect === 62 || effect === 32 || effect === 39)
+  ) {
+    return 'rune';
+  }
   if (type >= 1 && type <= 15) return 'weapon';
   if (type === 19) return 'shield';
   if (type === 16 || type === 31) return 'helmet';
@@ -431,12 +532,14 @@ function mapServerItemKind(
   if (type === 42) return 'mount';
   if (type === 25) {
     const lower = name.toLowerCase();
-    if (effect === 2 || lower.includes('mana') || /\bmp\b/.test(lower)) return 'potion_mp';
+    if (effect === 2 || lower.includes('mana') || lower.includes('maná') || /\bmp\b/.test(lower)) return 'potion_mp';
     if (effect === 3 || lower.includes('vigor') || /\bsp\b/.test(lower)) return 'potion_sp';
-    if (slot === 0 || effect === 1 || lower.includes('vida') || /\bhp\b/.test(lower)) {
+    if (slot === 0 || effect === 1 || lower.includes('vida') || lower.includes('salud') || /\bhp\b/.test(lower)) {
       return 'potion_hp';
     }
+    return 'consumable';
   }
+  if (type === 100) return 'consumable';
   return 'utility';
 }
 
@@ -525,6 +628,7 @@ export class ShaiyaNetworkClient {
   private moveSuppressedUntil = 0;
   private remotePlayers = new Map<number, PlayerNetState>();
   private serverNpcs = new Map<number, { objectId: number; npcType: number; npcTypeId: number; x: number; z: number }>();
+  private serverMobs = new Map<number, ServerMobZoneState>();
   private charListSyncTimer: number | null = null;
   private shapeAsked = new Set<number>();
   private pendingShapeIds = new Set<number>();
@@ -1010,8 +1114,13 @@ export class ShaiyaNetworkClient {
       } else if (payload.length >= 5) {
         const slot = payload[0];
         const charId = (payload[1] | (payload[2] << 8) | (payload[3] << 16) | (payload[4] << 24)) >>> 0;
-        if (charId > 0 && payload.length >= 99 && payload[91] !== 0) {
-          logNet('GAME', `Slot ${slot} ocupado pendiente de borrado (id=${charId}, del=${payload[91]})`);
+        const isDeletedSlot =
+          charId > 0 &&
+          ((payload.length >= 98 && payload[91] !== 0) ||
+            (payload.length >= 80 && payload.length < 98 && payload[73] !== 0));
+        if (isDeletedSlot) {
+          const delByte = payload.length >= 98 ? payload[91] : payload[73];
+          logNet('GAME', `Slot ${slot} ocupado pendiente de borrado (id=${charId}, del=${delByte})`);
         }
         const before = this.charListBuffer.length;
         this.charListBuffer = this.charListBuffer.filter(
@@ -1218,6 +1327,109 @@ export class ShaiyaNetworkClient {
       return;
     }
 
+    // 0x0401 Zone Item Enter {objectId u32, enterType u8, type u8, typeId u8, count u8, x f32, y f32, z f32}
+    if (opcode === OP_ZONE_ITEM_ENTER && payload.length >= 19) {
+      const objectId = r.u32();
+      const enterType = r.u8();
+      const type = r.u8();
+      const typeId = r.u8();
+      const count = r.u8();
+      const rawX = r.f32();
+      const rawY = r.f32();
+      const rawZ = r.f32();
+      if (Number.isFinite(rawX) && Number.isFinite(rawZ)) {
+        const centered = serverCoordsToCentered(this.activeMapIdNum, rawX, rawZ);
+        const isGold = type === 26 || (type === 0 && count > 0);
+        const meta = !isGold && type > 0 && typeId > 0 ? resolveShaiyaItemMeta(type, typeId) : undefined;
+        const rarity: DropRarity =
+          !isGold && (type === 95 || type === 30 || type === 44)
+            ? (type === 95 ? 'boss' : 'rare')
+            : 'normal';
+        const drop: GroundDropEntity = {
+          id: `srv-drop-${objectId}`,
+          serverObjectId: objectId,
+          mapId: this.activeMapIdNum,
+          x: centered.x,
+          y: Number.isFinite(rawY) ? rawY : 0,
+          z: centered.z,
+          isGold,
+          goldAmount: isGold ? Math.max(10, count * 100 || 250) : undefined,
+          type: isGold ? 26 : type,
+          typeId: isGold ? 1 : typeId,
+          qty: Math.max(1, count || 1),
+          name: isGold ? 'Oro' : (meta?.name ?? `Objeto (${type}:${typeId})`),
+          rarity,
+          createdAt: Date.now(),
+          sourceMobName: enterType === 2 ? 'Monstruo' : undefined,
+        };
+        this.events.onZoneDropEnter?.(drop);
+      }
+      return;
+    }
+
+    // 0x0402 Zone Item Leave {objectId u32}
+    if (opcode === OP_ZONE_ITEM_LEAVE && payload.length >= 4) {
+      const objectId = r.u32();
+      this.events.onZoneDropLeave?.(objectId);
+      return;
+    }
+
+    // 0x0601 Mob Zone Enter {objectId u32, unk u8, mobId u16, x f32, z f32}
+    if (opcode === OP_MOB_ENTER && payload.length >= 15) {
+      if (this.zoneEntered && !this.zoneEnterConfirmed) {
+        this.confirmZoneState4('0x0601');
+      }
+      const objectId = r.u32();
+      r.u8();
+      const mobId = r.u16();
+      const rawX = r.f32();
+      const rawZ = r.f32();
+      if (Number.isFinite(rawX) && Number.isFinite(rawZ)) {
+        const centered = serverCoordsToCentered(this.activeMapIdNum, rawX, rawZ);
+        this.serverMobs.set(objectId, { objectId, mobId, x: centered.x, z: centered.z });
+        this.events.onServerMobsSync?.(Array.from(this.serverMobs.values()));
+      }
+      return;
+    }
+
+    // 0x0602 Mob Zone Leave {objectId u32}
+    if (opcode === OP_MOB_LEAVE && payload.length >= 4) {
+      const objectId = r.u32();
+      if (this.serverMobs.delete(objectId)) {
+        this.events.onServerMobsSync?.(Array.from(this.serverMobs.values()));
+      }
+      return;
+    }
+
+    // 0x0603 Mob Move {objectId u32, motion u8, x f32, z f32}
+    if (opcode === OP_MOB_MOVE && payload.length >= 13) {
+      const objectId = r.u32();
+      r.u8(); // motion
+      const rawX = r.f32();
+      const rawZ = r.f32();
+      if (Number.isFinite(rawX) && Number.isFinite(rawZ)) {
+        const centered = serverCoordsToCentered(this.activeMapIdNum, rawX, rawZ);
+        const cur = this.serverMobs.get(objectId);
+        if (cur) {
+          this.serverMobs.set(objectId, { ...cur, x: centered.x, z: centered.z });
+          this.events.onServerMobsSync?.(Array.from(this.serverMobs.values()));
+        }
+      }
+      return;
+    }
+
+    // 0x0305 Mob Health {objectId u32, health u32}
+    if (opcode === OP_MOB_HEALTH && payload.length >= 8) {
+      const objectId = r.u32();
+      const hp = r.u32();
+      const cur = this.serverMobs.get(objectId);
+      if (cur) {
+        this.serverMobs.set(objectId, { ...cur, hp });
+        this.events.onServerMobsSync?.(Array.from(this.serverMobs.values()));
+      }
+      return;
+    }
+
     // 0x020B Map Teleport / Anti-speedhack correction
     if (opcode === OP_MAP_TELEPORT && payload.length >= 13) {
       let targetObjId = 0;
@@ -1310,46 +1522,79 @@ export class ShaiyaNetworkClient {
       return;
     }
 
-    // 0x0303 TP_USER_GETSHAPE: full remote player appearance + equipment slots (or short 12B fallback)
+    // 0x0303 TP_USER_GETSHAPE: full self or remote player appearance + kills + equipment slots
     if (opcode === OP_PLAYER_SPAWN) {
       if (this.zoneEntered && !this.zoneEnterConfirmed) {
         this.confirmZoneState4('0x0303');
       }
       if (payload.length >= 20) {
         const id = r.u32();
+        const country = payload[6] ?? 255;
+        const shapeFaction: FactionId | undefined =
+          country === 0 ? 'luz' : country === 1 ? 'furia' : undefined;
+        const kills =
+          payload.length >= 19
+            ? (payload[15] | (payload[16] << 8) | (payload[17] << 16) | (payload[18] << 24)) >>> 0
+            : 0;
+        const shapeInfo = this.extractShapeInfo(payload);
+
         if (id === this.activeCharIdNum) {
           this.probeAckReceived = true;
           this.confirmZoneState4('self 0x0303');
+          if (shapeFaction && !this.factionState) {
+            this.factionState = shapeFaction;
+            if (this.session) this.session.faction = shapeFaction;
+            this.events.onFactionSync?.(shapeFaction);
+          }
+          if (shapeInfo.name) {
+            this.activeCharName = shapeInfo.name;
+            const charIdx = this.charListBuffer.findIndex((c) => c.serverCharId === id);
+            if (charIdx >= 0 && this.charListBuffer[charIdx].name !== shapeInfo.name) {
+              this.upsertServerCharacter({
+                ...this.charListBuffer[charIdx],
+                name: shapeInfo.name,
+              });
+            }
+          }
+          this.events.onStatsSync?.({
+            ...(shapeInfo.name ? { name: shapeInfo.name } : {}),
+            ...(payload.length >= 19 ? { kill: kills } : {}),
+          });
+          logNet(
+            'SHAPE',
+            `self 0x0303 charId=${id} name=${shapeInfo.name || this.activeCharName} kills=${kills} len=${payload.length}`
+          );
           return;
         }
+
         const family = payload[7] ?? 0;
         const job = payload[11] ?? 0;
         const sex = payload[12] ?? 0;
-        const opt = serverTupleToOption(family, job, this.factionState ?? 'luz', sex);
-        const shapeInfo = this.extractShapeInfo(payload);
+        const opt = serverTupleToOption(family, job, shapeFaction ?? this.factionState ?? 'luz', sex);
+        const resolvedFaction: FactionId = shapeFaction ?? opt.faction;
         const wType = payload.length >= 19 + 6 * 3 ? payload[19 + 15] : 0;
         const wId = payload.length >= 19 + 6 * 3 ? payload[19 + 16] : 0;
         const sType = payload.length >= 19 + 7 * 3 ? payload[19 + 18] : 0;
         const sId = payload.length >= 19 + 7 * 3 ? payload[19 + 19] : 0;
-        const armorBodyType = payload.length >= 19 + 2 * 3 ? payload[19 + 3] : 0;
         const armorBodyId = payload.length >= 19 + 2 * 3 ? payload[19 + 4] : 0;
         const mountType = shapeInfo.is17Slot && payload.length >= 19 + 14 * 3 ? payload[19 + 39] : 0;
         const mountIdRaw = shapeInfo.is17Slot && payload.length >= 19 + 14 * 3 ? payload[19 + 40] : 0;
         const wingType = shapeInfo.is17Slot && payload.length >= 19 + 17 * 3 ? payload[19 + 48] : 0;
         const wingIdRaw = shapeInfo.is17Slot && payload.length >= 19 + 17 * 3 ? payload[19 + 49] : 0;
-        const name = shapeInfo.name || `#${id}`;
+        const existing = this.remotePlayers.get(id);
+        const name =
+          shapeInfo.name ||
+          (existing?.name && !existing.name.startsWith('#') ? existing.name : `#${id}`);
 
         const wMeta = wType > 0 && wId > 0 ? resolveShaiyaItemMeta(wType, wId) : null;
         const sMeta = sType > 0 && sId > 0 ? resolveShaiyaItemMeta(sType, sId) : null;
-        const existing = this.remotePlayers.get(id);
         const armorTier: ArmorTier =
           armorBodyId >= 24 ? '20' : armorBodyId >= 12 ? '10' : existing?.armorTier ?? '1';
-        void armorBodyType;
 
         const nextRemote: PlayerNetState = {
           id: `srv-${id}`,
           name,
-          faction: opt.faction,
+          faction: resolvedFaction,
           className: opt.className,
           level: existing?.level ?? 0,
           prefix: opt.resolvedPrefix,
@@ -1372,9 +1617,11 @@ export class ShaiyaNetworkClient {
           wingsId: wingType === 121 && wingIdRaw > 0 ? (existing?.wingsId ?? 'wings_angel') : existing?.wingsId ?? null,
           mountId: mountType === 42 && mountIdRaw > 0 ? (existing?.mountId ?? 'mount_horse') : existing?.mountId ?? null,
           mounted: mountType === 42 && mountIdRaw > 0 ? true : existing?.mounted ?? false,
+          kill: payload.length >= 19 ? kills : (existing?.kill ?? 0),
+          death: existing?.death ?? 0,
           dead: existing?.dead ?? false,
         };
-        logNet('SHAPE', `0x0303 charId=${id} name=${name} len=${payload.length} 17slot=${shapeInfo.is17Slot}`);
+        logNet('SHAPE', `0x0303 charId=${id} name=${name} kills=${nextRemote.kill ?? 0} len=${payload.length} 17slot=${shapeInfo.is17Slot}`);
         this.remotePlayers.set(id, nextRemote);
         this.emitRemotePlayers();
         return;
@@ -1566,8 +1813,8 @@ export class ShaiyaNetworkClient {
       const targetKind = r.u8();
       const attackerId = r.u32();
       const targetId = r.u32();
-      r.u16(); // skillId
-      r.u8(); // skillLv
+      const skillId = r.u16();
+      const skillLv = r.u8();
       const dmgHp = r.u16();
       const dmgSp = r.u16();
       const dmgMp = r.u16();
@@ -1594,7 +1841,315 @@ export class ShaiyaNetworkClient {
           });
           this.emitRemotePlayers();
         }
+      } else {
+        this.events.onSkillHealOrBuff?.({
+          attackerId,
+          targetId,
+          skillId,
+          skillLv,
+          healHp: dmgHp,
+          healMp: dmgMp,
+          healSp: dmgSp,
+        });
       }
+      return;
+    }
+
+    // 0x050A GameCharItemUseOutgoing {objectId u32, bag u8, slot u8, type u8, typeId u8, count u8}
+    if (opcode === OP_PLAYER_USE_ITEM && payload.length >= 9) {
+      const objectId = r.u32();
+      const bag = r.u8();
+      const slot = r.u8();
+      const type = r.u8();
+      const typeId = r.u8();
+      const count = r.u8();
+      if (objectId === this.activeCharIdNum || objectId === 0) {
+        this.events.onItemUsed?.({ objectId, bag, slot, type, typeId, count });
+      }
+      return;
+    }
+
+    // 0x050D / 0x050E / 0x050F Skill buff state packets
+    if (opcode === OP_SKILL_SET && payload.length >= 7) {
+      const objectId = r.u32();
+      const skillId = r.u16();
+      const skillLv = r.u8();
+      this.events.onSkillBuffSync?.({ action: 'set', objectId, skillId, skillLv });
+      return;
+    }
+
+    if (opcode === OP_SKILL_REMOVE && payload.length >= 4) {
+      const objectId = r.u32();
+      const skillId = r.remaining >= 2 ? r.u16() : undefined;
+      this.events.onSkillBuffSync?.({ action: 'remove', objectId, skillId });
+      return;
+    }
+
+    if (opcode === OP_SKILL_KEEP && payload.length >= 13) {
+      const objectId = r.u32();
+      const skillId = r.u16();
+      const skillLv = r.u8();
+      const health = r.u16();
+      const mana = r.u16();
+      const stamina = r.u16();
+      this.events.onSkillBuffSync?.({
+        action: 'keep',
+        objectId,
+        skillId,
+        skillLv,
+        health,
+        mana,
+        stamina,
+      });
+      return;
+    }
+
+    // 0x0507 GameCharEquipmentOutgoing {objectId u32, slot u8, type u8, typeId u8, enchantStep u8}
+    if (opcode === OP_CHAR_EQUIPMENT && payload.length >= 8) {
+      const objectId = r.u32();
+      const slot = r.u8();
+      const type = r.u8();
+      const typeId = r.u8();
+      const enchantStep = r.u8();
+      if (objectId !== this.activeCharIdNum && this.remotePlayers.has(objectId)) {
+        const rp = this.remotePlayers.get(objectId)!;
+        const nextRp: PlayerNetState = { ...rp };
+        if (slot === 5) {
+          nextRp.weaponEnchantLevel = enchantStep;
+        } else if (slot === 0) {
+          nextRp.helmetEnabled = type > 0 && typeId > 0;
+        } else if (slot === 16) {
+          nextRp.wingsId = type === 121 && typeId > 0 ? (rp.wingsId ?? 'wings_angel') : null;
+        } else if (slot === 13) {
+          nextRp.mounted = type === 42 && typeId > 0;
+        }
+        this.remotePlayers.set(objectId, nextRp);
+        this.emitRemotePlayers();
+      }
+      return;
+    }
+
+    if (opcode === OP_CHAR_WEAPON_STEP) {
+      return;
+    }
+
+    // 0x0117 GameGuildCharNameOutgoing {objectId u32, charName String<21>}
+    if (opcode === OP_GUILD_CHAR_NAME && payload.length >= 6) {
+      const objectId = r.u32();
+      const rawBytes = r.slice(Math.min(21, r.remaining));
+      const zeroIdx = rawBytes.indexOf(0);
+      const nameSlice = zeroIdx >= 0 ? rawBytes.subarray(0, zeroIdx) : rawBytes;
+      const charName = this.decodeLatin1OrUtf8(nameSlice).trim();
+      if (charName.length >= 2) {
+        if (objectId === this.activeCharIdNum) {
+          this.activeCharName = charName;
+          const charIdx = this.charListBuffer.findIndex((c) => c.serverCharId === objectId);
+          if (charIdx >= 0 && this.charListBuffer[charIdx].name !== charName) {
+            this.upsertServerCharacter({ ...this.charListBuffer[charIdx], name: charName });
+          }
+          this.events.onStatsSync?.({ name: charName });
+        } else if (this.remotePlayers.has(objectId)) {
+          const rp = this.remotePlayers.get(objectId)!;
+          this.remotePlayers.set(objectId, { ...rp, name: charName });
+          this.emitRemotePlayers();
+        }
+      }
+      return;
+    }
+
+    // 0x0522 GameUserKillInfoOutgoing {objectId u32, kills u32}
+    if (opcode === OP_USER_KILL_INFO && payload.length >= 8) {
+      const objectId = r.u32();
+      const kills = r.u32();
+      if (objectId === this.activeCharIdNum) {
+        this.events.onStatsSync?.({ kill: kills });
+      } else if (this.remotePlayers.has(objectId)) {
+        const rp = this.remotePlayers.get(objectId)!;
+        this.remotePlayers.set(objectId, { ...rp, kill: kills });
+        this.emitRemotePlayers();
+      }
+      return;
+    }
+
+    // 0x020E GameUserKillCountOutgoing {byIndex u8, value u32}
+    if (opcode === OP_KILL_COUNT && payload.length >= 5) {
+      const byIndex = r.u8();
+      const value = r.u32();
+      if (byIndex === 0) this.events.onStatsSync?.({ kill: value });
+      else if (byIndex === 1) this.events.onStatsSync?.({ death: value });
+      else if (byIndex === 2) this.events.onStatsSync?.({ victory: value });
+      else if (byIndex === 3) this.events.onStatsSync?.({ defeat: value });
+      return;
+    }
+
+    // 0x0554 GameItemRepairOutgoing {bag u8, slot u8, money u32}
+    if (opcode === OP_ITEM_REPAIR && payload.length >= 6) {
+      const bag = r.u8();
+      const slot = r.u8();
+      const gold = r.u32();
+      this.events.onStatsSync?.({ gold });
+      this.events.onBlacksmithResult?.({ action: 'repair', ok: true, bag, slot, gold });
+      return;
+    }
+
+    // 0x0702 / 0x0703 Shop Buy & Sell RX
+    if (opcode === OP_MERCHANT_BUY && payload.length >= 1) {
+      const res = r.u8();
+      const ok = res === 0;
+      if (ok && r.remaining >= 9) {
+        const bag = r.u8();
+        const slot = r.u8();
+        const type = r.u8();
+        const typeId = r.u8();
+        const count = r.u8();
+        const gold = r.u32();
+        this.events.onStatsSync?.({ gold });
+        const item =
+          type > 0 && typeId > 0
+            ? parseServerItemToInventory(bag, slot, type, typeId, count, 500, [0, 0, 0, 0, 0, 0], '')
+            : undefined;
+        if (item) this.events.onInventorySync?.([item], false);
+        this.events.onShopResult?.({ action: 'buy', ok, bag, slot, type, typeId, count, item, gold });
+      } else {
+        this.events.onShopResult?.({ action: 'buy', ok });
+      }
+      return;
+    }
+
+    if (opcode === OP_MERCHANT_SELL && payload.length >= 1) {
+      const res = r.u8();
+      const ok = res === 0;
+      if (r.remaining >= 9) {
+        const bag = r.u8();
+        const slot = r.u8();
+        const type = r.u8();
+        const typeId = r.u8();
+        const count = r.u8();
+        const gold = r.u32();
+        this.events.onStatsSync?.({ gold });
+        this.events.onShopResult?.({ action: 'sell', ok, bag, slot, type, typeId, count, gold });
+      } else {
+        this.events.onShopResult?.({ action: 'sell', ok });
+      }
+      return;
+    }
+
+    // 0x0801 / 0x0802 / 0x0805 / 0x0806 Blacksmith RX
+    if (opcode === OP_LINK_LAPIS && payload.length >= 1) {
+      const res = r.u8();
+      const ok = res === 0 || res === 1;
+      if (r.remaining >= 10) {
+        const lapisBag = r.u8();
+        const lapisSlot = r.u8();
+        const lapisCount = r.u8();
+        const matBag = r.u8();
+        const matSlot = r.u8();
+        const matCount = r.u8();
+        const bag = r.u8();
+        const slot = r.u8();
+        const gold = r.remaining >= 4 ? r.u32() : undefined;
+        const gems =
+          r.remaining >= 6 ? [r.u8(), r.u8(), r.u8(), r.u8(), r.u8(), r.u8()] : undefined;
+        if (typeof gold === 'number') this.events.onStatsSync?.({ gold });
+        this.events.onBlacksmithResult?.({
+          action: 'link',
+          ok,
+          bag,
+          slot,
+          gold,
+          lapisBag,
+          lapisSlot,
+          lapisCount,
+          matBag,
+          matSlot,
+          matCount,
+          gems,
+        });
+      } else {
+        this.events.onBlacksmithResult?.({ action: 'link', ok });
+      }
+      return;
+    }
+
+    if (opcode === OP_EXTRACT_LAPIS && payload.length >= 1) {
+      const res = r.u8();
+      const ok = res === 0 || res === 1;
+      const bag = r.remaining >= 1 ? r.u8() : undefined;
+      const slot = r.remaining >= 1 ? r.u8() : undefined;
+      const gold = r.remaining >= 4 ? r.u32() : undefined;
+      if (typeof gold === 'number') this.events.onStatsSync?.({ gold });
+      this.events.onBlacksmithResult?.({ action: 'extract', ok, bag, slot, gold });
+      return;
+    }
+
+    if (opcode === OP_ENCHANT_ITEM && payload.length >= 1) {
+      const result = r.u8();
+      const ok = result === 1;
+      const lapisBag = r.remaining >= 1 ? r.u8() : undefined;
+      const lapisSlot = r.remaining >= 1 ? r.u8() : undefined;
+      const lapisCount = r.remaining >= 1 ? r.u8() : undefined;
+      const matBag = r.remaining >= 1 ? r.u8() : undefined;
+      const matSlot = r.remaining >= 1 ? r.u8() : undefined;
+      const matCount = r.remaining >= 1 ? r.u8() : undefined;
+      const bag = r.remaining >= 1 ? r.u8() : undefined;
+      const slot = r.remaining >= 1 ? r.u8() : undefined;
+      const gold = r.remaining >= 4 ? r.u32() : undefined;
+      const craftName = r.remaining >= 21 ? r.fixedString(21).trim() : '';
+      const enchMatch = craftName.match(/^(\d{2})/);
+      const enchantLevel = enchMatch ? Number.parseInt(enchMatch[1], 10) : undefined;
+      if (typeof gold === 'number') this.events.onStatsSync?.({ gold });
+      this.events.onBlacksmithResult?.({
+        action: 'enchant',
+        ok,
+        bag,
+        slot,
+        craftName,
+        enchantLevel,
+        gold,
+        lapisBag,
+        lapisSlot,
+        lapisCount,
+        matBag,
+        matSlot,
+        matCount,
+      });
+      return;
+    }
+
+    if (opcode === OP_ITEM_RECREATE && payload.length >= 1) {
+      const result = r.u8();
+      const ok = result === 0;
+      const bag = r.remaining >= 1 ? r.u8() : undefined;
+      const slot = r.remaining >= 1 ? r.u8() : undefined;
+      const craftName = r.remaining >= 21 ? r.fixedString(21).trim() : '';
+      this.events.onBlacksmithResult?.({
+        action: 'recreate',
+        ok,
+        bag,
+        slot,
+        craftName,
+      });
+      return;
+    }
+
+    // 0x0902 / 0x0903 Quest Start & End RX
+    if (opcode === OP_QUEST_ACCEPT && payload.length >= 6) {
+      const npcId = r.u32();
+      const questId = r.u16();
+      this.events.onQuestSync?.({ action: 'accept', npcId, questId, success: true });
+      return;
+    }
+
+    if (opcode === OP_QUEST_FINISH && payload.length >= 8) {
+      const npcId = r.u32();
+      const questId = r.u16();
+      const success = r.u8() === 1;
+      r.u8(); // resultIndex
+      const exp = r.remaining >= 4 ? r.u32() : undefined;
+      const gold = r.remaining >= 4 ? r.u32() : undefined;
+      if (typeof gold === 'number') this.events.onStatsSync?.({ gold });
+      if (typeof exp === 'number' && exp > 0) this.events.onExpGain?.(exp, 0);
+      this.events.onQuestSync?.({ action: 'finish', npcId, questId, success, exp, gold });
       return;
     }
 
@@ -2271,6 +2826,10 @@ export class ShaiyaNetworkClient {
 
   private clearServerNpcs(): void {
     this.serverNpcs.clear();
+    if (this.serverMobs.size > 0) {
+      this.serverMobs.clear();
+      this.events.onServerMobsSync?.([]);
+    }
   }
 
   private clearRemotePlayers(): void {
@@ -2392,14 +2951,19 @@ export class ShaiyaNetworkClient {
   private extractShapeInfo(payload: Uint8Array): { name: string; is17Slot: boolean } {
     const at43 = this.readCleanShapeNameAt(payload, 43, 21);
     const at70 = this.readCleanShapeNameAt(payload, 70, 21);
+    // EP5 0x0303 (8 equipment items) has charName at @43 and guildName starting at @70 (max payload < 97 bytes).
+    // EP6_4 0x0303 (17 equipment items) has charName at @70 and cloakInfo at @91..96 (min payload >= 97 bytes).
+    if (payload.length < 97 && at43.name) {
+      return { name: at43.name, is17Slot: false };
+    }
+    if (payload.length >= 97 && at70.name) {
+      return { name: at70.name, is17Slot: true };
+    }
     if (at43.name && (at43.cleanPad || !at70.name)) {
       return { name: at43.name, is17Slot: false };
     }
     if (at70.name) {
       return { name: at70.name, is17Slot: true };
-    }
-    if (at43.name) {
-      return { name: at43.name, is17Slot: false };
     }
     const start = Math.min(payload.length, 43);
     for (let i = start; i < payload.length; i++) {
@@ -2413,7 +2977,7 @@ export class ShaiyaNetworkClient {
       }
       i = j;
     }
-    return { name: '', is17Slot: payload.length >= 91 };
+    return { name: '', is17Slot: payload.length >= 97 };
   }
 
   sendZoneEnter(): void {
@@ -2539,39 +3103,55 @@ export class ShaiyaNetworkClient {
       const map = reader.u16();
       void hair; void face; void size;
 
+      const decodeCStringAt = (start: number, maxBytes: number): string => {
+        if (start < 0 || start >= payload.length) return '';
+        const limit = Math.min(payload.length, start + maxBytes);
+        let end = start;
+        while (end < limit && payload[end] !== 0) end++;
+        return this.decodeLatin1OrUtf8(payload.subarray(start, end))
+          .replace(/[\u0000-\u001F\u007F]/g, '')
+          .trim();
+      };
+
       let charName = '';
-      if (payload.length >= 99) {
+      if (payload.length >= 98) {
+        // CharacterList_EP6_4: deleted@91, String<19> charName@72..90
         if (payload[91] !== 0) {
-          // Deleted character slot: ignore
           return null;
         }
-        let end = 72;
-        while (end < 91 && payload[end] !== 0) end++;
-        charName = new TextDecoder('latin1').decode(payload.subarray(72, end)).trim();
-      } else {
+        charName = decodeCStringAt(72, 19);
+      } else if (payload.length >= 80) {
+        // CharacterList_EP5: deleted@73, String<19> charName@54..72
+        if (payload[73] !== 0) {
+          return null;
+        }
+        charName = decodeCStringAt(54, 19);
+      }
+
+      if (!charName) {
         if (reader.remaining >= 18 + 21) {
           reader.skip(18);
         }
         const tail = reader.slice(reader.remaining);
-        const candidateOffsets = [34, 16, 17, 24, Math.max(0, tail.length - 21)];
+        const candidateOffsets = [16, 34, 17, 24, Math.max(0, tail.length - 21)];
         for (const off of candidateOffsets) {
           if (off >= 0 && off + 2 <= tail.length) {
             const slice = tail.subarray(off, Math.min(tail.length, off + 21));
             const zeroIdx = slice.indexOf(0);
             const trimmed = zeroIdx >= 0 ? slice.subarray(0, zeroIdx) : slice;
-            if (trimmed.length >= 2 && trimmed.every((b) => b >= 32 && b <= 126)) {
-              charName = new TextDecoder().decode(trimmed).trim();
+            if (trimmed.length >= 2 && trimmed.every((b) => b >= 32 && b <= 254)) {
+              charName = this.decodeLatin1OrUtf8(trimmed).trim();
               if (charName.length >= 2) break;
             }
           }
         }
         if (!charName) {
-          for (let off = Math.max(0, tail.length - 25); off < tail.length; off++) {
+          for (let off = Math.max(0, tail.length - 27); off < tail.length; off++) {
             const b = tail[off];
-            if (b >= 33 && b <= 126) {
+            if (b >= 33 && b <= 254) {
               let end = off;
-              while (end < tail.length && tail[end] >= 32 && tail[end] <= 126) end++;
-              const cand = new TextDecoder().decode(tail.subarray(off, end)).trim();
+              while (end < tail.length && tail[end] >= 32 && tail[end] <= 254) end++;
+              const cand = this.decodeLatin1OrUtf8(tail.subarray(off, end)).trim();
               if (cand.length >= 2 && cand.length <= 20) {
                 charName = cand;
                 break;
@@ -3243,12 +3823,41 @@ export class ShaiyaNetworkClient {
     void this.sendPacket('game', OP_PLAYER_MOVE, payload, true).catch(() => {});
   }
 
+  getLearnedSkillIds(): number[] {
+    return this.learnedSkills.map((s) => s.skillId);
+  }
+
+  getServerNpcObjectId(
+    npcType?: number,
+    npcTypeId?: number,
+    nearX?: number,
+    nearZ?: number
+  ): number {
+    let bestId = 0;
+    let bestScore = -1;
+    for (const npc of this.serverNpcs.values()) {
+      let score = 0;
+      if (typeof npcType === 'number' && npc.npcType === npcType) score += 100;
+      if (typeof npcTypeId === 'number' && npc.npcTypeId === npcTypeId) score += 200;
+      if (typeof nearX === 'number' && typeof nearZ === 'number') {
+        const d = Math.hypot(npc.x - nearX, npc.z - nearZ);
+        score += Math.max(0, 60 - d);
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestId = npc.objectId;
+      }
+    }
+    return bestId;
+  }
+
   sendAttackOrSkill(
     skillId: string,
     targetNumId: number | null,
     isBasic: boolean,
     sqlSkillId?: number,
-    targetType: 'mob' | 'player' = 'mob'
+    targetType: 'mob' | 'player' = 'mob',
+    fallbackSlotIndex?: number
   ): void {
     if (!this.isOnline || this.worldPhase !== 'in_world' || !this.zoneEntered || !this.zoneEnterConfirmed) return;
     if (isBasic) {
@@ -3264,7 +3873,11 @@ export class ShaiyaNetworkClient {
       return;
     }
     if (typeof sqlSkillId !== 'number' || sqlSkillId <= 0) return;
-    const learned = this.learnedSkills.find((s) => s.skillId === sqlSkillId);
+    const learned =
+      this.learnedSkills.find((s) => s.skillId === sqlSkillId) ??
+      (typeof fallbackSlotIndex === 'number' && fallbackSlotIndex >= 0 && fallbackSlotIndex < this.learnedSkills.length
+        ? this.learnedSkills[fallbackSlotIndex]
+        : undefined);
     if (!learned) {
       logNet('SKILL', `Skill sqlId=${sqlSkillId} (${skillId}) no está en la lista 0x0108 del personaje; omitiendo paquete.`);
       return;
@@ -3398,6 +4011,26 @@ export class ShaiyaNetworkClient {
     }
   }
 
+  sendPickupDrop(objectId: number): void {
+    if (!this.isOnline || this.worldPhase !== 'in_world' || !this.zoneEntered || !this.zoneEnterConfirmed) return;
+    if (!Number.isFinite(objectId) || objectId <= 0) return;
+    const payload = new PacketWriter().u32(objectId >>> 0).toUint8Array();
+    void this.sendPacket('game', OP_ITEM_GAIN, payload, true).catch(() => {});
+  }
+
+  sendDropItem(bag: number, slot: number, count = 1): void {
+    if (!this.isOnline || this.worldPhase !== 'in_world' || !this.zoneEntered || !this.zoneEnterConfirmed) return;
+    if (bag < 1 || bag > 5 || slot < 0 || slot > 23) return;
+    const payload = new PacketWriter().u8(bag).u8(slot).u8(Math.max(1, Math.min(255, count))).toUint8Array();
+    void this.sendPacket('game', OP_ITEM_DROP, payload, true).catch(() => {});
+  }
+
+  requestMobHealth(mobObjectId: number): void {
+    if (!this.isOnline || this.worldPhase !== 'in_world' || !mobObjectId) return;
+    const payload = new PacketWriter().u32(mobObjectId >>> 0).toUint8Array();
+    void this.sendPacket('game', OP_MOB_HEALTH, payload, true).catch(() => {});
+  }
+
   sendRebirthToTown(): void {
     if (!this.isOnline) return;
     const payload = new PacketWriter().u8(2).toUint8Array();
@@ -3477,9 +4110,10 @@ export class ShaiyaNetworkClient {
     await this.sendPacket('game', OP_ITEMMAIL_TAKE, payload, true);
   }
 
-  sendRepairItem(bag: number, slot: number): void {
+  sendRepairItem(bag: number, slot: number, npcObjectId = 0): void {
     if (!this.isOnline) return;
-    const payload = new PacketWriter().u8(bag).u8(slot).toUint8Array();
+    const npcId = npcObjectId || this.getServerNpcObjectId(3);
+    const payload = new PacketWriter().u8(bag).u8(slot).u32(npcId).toUint8Array();
     void this.sendPacket('game', OP_ITEM_REPAIR, payload, true).catch(() => {});
   }
 
@@ -3489,18 +4123,20 @@ export class ShaiyaNetworkClient {
     itemBag: number,
     itemSlot: number,
     extraBag = 0xff,
-    extraSlot = 0xff
+    extraSlot = 0xff,
+    npcObjectId = 0
   ): void {
     if (!this.isOnline) return;
-    const payload = new PacketWriter()
+    const npcId = npcObjectId || this.getServerNpcObjectId(3);
+    const w = new PacketWriter()
       .u8(lapisBag)
       .u8(lapisSlot)
       .u8(itemBag)
       .u8(itemSlot)
       .u8(extraBag)
-      .u8(extraSlot)
-      .toUint8Array();
-    void this.sendPacket('game', OP_LINK_LAPIS, payload, true).catch(() => {});
+      .u8(extraSlot);
+    if (npcId > 0) w.u32(npcId);
+    void this.sendPacket('game', OP_LINK_LAPIS, w.toUint8Array(), true).catch(() => {});
   }
 
   sendExtractLapis(
@@ -3509,18 +4145,20 @@ export class ShaiyaNetworkClient {
     mode: 0 | 1,
     idx: number,
     extraBag = 0xff,
-    extraSlot = 0xff
+    extraSlot = 0xff,
+    npcObjectId = 0
   ): void {
     if (!this.isOnline) return;
-    const payload = new PacketWriter()
+    const npcId = npcObjectId || this.getServerNpcObjectId(3);
+    const w = new PacketWriter()
       .u8(bag)
       .u8(slot)
       .u8(mode)
       .u8(idx)
       .u8(extraBag)
-      .u8(extraSlot)
-      .toUint8Array();
-    void this.sendPacket('game', OP_EXTRACT_LAPIS, payload, true).catch(() => {});
+      .u8(extraSlot);
+    if (npcId > 0) w.u32(npcId);
+    void this.sendPacket('game', OP_EXTRACT_LAPIS, w.toUint8Array(), true).catch(() => {});
   }
 
   sendEnchantItem(
@@ -3530,10 +4168,13 @@ export class ShaiyaNetworkClient {
     matSlot: number,
     matCount: number,
     itemBag: number,
-    itemSlot: number
+    itemSlot: number,
+    itemProtect = false,
+    npcObjectId = 0
   ): void {
     if (!this.isOnline) return;
-    const payload = new PacketWriter()
+    const npcId = npcObjectId || this.getServerNpcObjectId(3);
+    const w = new PacketWriter()
       .u8(lapisiaBag)
       .u8(lapisiaSlot)
       .u8(matBag)
@@ -3541,42 +4182,65 @@ export class ShaiyaNetworkClient {
       .u8(matCount)
       .u8(itemBag)
       .u8(itemSlot)
-      .toUint8Array();
-    void this.sendPacket('game', OP_ENCHANT_ITEM, payload, true).catch(() => {});
+      .u8(itemProtect ? 1 : 0);
+    if (npcId > 0) w.u32(npcId);
+    void this.sendPacket('game', OP_ENCHANT_ITEM, w.toUint8Array(), true).catch(() => {});
+  }
+
+  sendRecreateItem(
+    runeBag: number,
+    runeSlot: number,
+    itemBag: number,
+    itemSlot: number,
+    npcObjectId = 0
+  ): void {
+    if (!this.isOnline) return;
+    const npcId = npcObjectId || this.getServerNpcObjectId(3);
+    const w = new PacketWriter()
+      .u8(runeBag)
+      .u8(runeSlot)
+      .u8(itemBag)
+      .u8(itemSlot);
+    if (npcId > 0) w.u32(npcId);
+    void this.sendPacket('game', OP_ITEM_RECREATE, w.toUint8Array(), true).catch(() => {});
   }
 
   sendMerchantBuy(npcObjectId: number, itemSlot: number, count: number): void {
     if (!this.isOnline) return;
+    const npcId = npcObjectId || this.getServerNpcObjectId(1);
     const payload = new PacketWriter()
-      .u32(npcObjectId)
+      .u32(npcId)
       .u8(itemSlot)
       .u8(count)
       .toUint8Array();
     void this.sendPacket('game', OP_MERCHANT_BUY, payload, true).catch(() => {});
   }
 
-  sendMerchantSell(bag: number, slot: number, count: number): void {
+  sendMerchantSell(bag: number, slot: number, count: number, npcObjectId = 0): void {
     if (!this.isOnline) return;
+    const npcId = npcObjectId || this.getServerNpcObjectId(1) || this.getServerNpcObjectId(3);
     const payload = new PacketWriter()
       .u8(bag)
       .u8(slot)
       .u8(count)
+      .u32(npcId)
       .toUint8Array();
     void this.sendPacket('game', OP_MERCHANT_SELL, payload, true).catch(() => {});
   }
 
   sendQuestAccept(npcObjectId: number, questId: number): void {
     if (!this.isOnline) return;
-    const payload = new PacketWriter().u32(npcObjectId).u16(questId).toUint8Array();
+    const npcId = npcObjectId || this.getServerNpcObjectId(7);
+    const payload = new PacketWriter().u32(npcId).u16(questId).toUint8Array();
     void this.sendPacket('game', OP_QUEST_ACCEPT, payload, true).catch(() => {});
   }
 
-  sendQuestFinish(npcObjectId: number, questId: number, rewardIdx = 0): void {
+  sendQuestFinish(npcObjectId: number, questId: number): void {
     if (!this.isOnline) return;
+    const npcId = npcObjectId || this.getServerNpcObjectId(7);
     const payload = new PacketWriter()
-      .u32(npcObjectId)
+      .u32(npcId)
       .u16(questId)
-      .u8(rewardIdx)
       .toUint8Array();
     void this.sendPacket('game', OP_QUEST_FINISH, payload, true).catch(() => {});
   }

@@ -768,9 +768,11 @@ export const StartupScreens: React.FC<StartupScreensProps> = ({
           >
             <div className="flex items-center justify-between mb-1.5 sm:mb-2">
               <div className="flex items-center gap-2">
-                <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-gradient-to-br from-[#f8da7c] to-[#8a5d17] border border-[#ffebaa] flex items-center justify-center font-shaiya-title font-bold text-[#1f1304] shrink-0">
-                  ☀
-                </span>
+                <img
+                  src="/shaiya/faction_luz.png"
+                  alt={translateFactionLabel('luz', lang)}
+                  className="w-8 h-8 sm:w-9 sm:h-9 object-contain shrink-0 drop-shadow"
+                />
                 <div>
                   <h2 className="font-shaiya-title text-sm sm:text-base font-bold text-[#fde68a]">
                     {translateFactionLabel('luz', lang)}
@@ -809,9 +811,11 @@ export const StartupScreens: React.FC<StartupScreensProps> = ({
           >
             <div className="flex items-center justify-between mb-1.5 sm:mb-2">
               <div className="flex items-center gap-2">
-                <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-gradient-to-br from-[#ef4444] to-[#5f1212] border border-[#fca5a5] flex items-center justify-center font-shaiya-title font-bold text-white shrink-0">
-                  ⚔
-                </span>
+                <img
+                  src="/shaiya/faction_furia.png"
+                  alt={translateFactionLabel('furia', lang)}
+                  className="w-8 h-8 sm:w-9 sm:h-9 object-contain shrink-0 drop-shadow"
+                />
                 <div>
                   <h2 className="font-shaiya-title text-sm sm:text-base font-bold text-[#fca5a5]">
                     {translateFactionLabel('furia', lang)}
@@ -949,7 +953,12 @@ export const StartupScreens: React.FC<StartupScreensProps> = ({
           <p className="text-[11px] sm:text-xs text-[#d6c59f] flex flex-wrap items-center gap-1.5">
             <span>
               {s.user} <span className="text-[#f6d57a] font-semibold">{savedUser}</span> ·{' '}
-              <span className={activeFaction === 'luz' ? 'text-[#fde68a]' : 'text-[#fca5a5]'}>
+              <span className={`inline-flex items-center gap-1 align-middle ${activeFaction === 'luz' ? 'text-[#93c5fd]' : 'text-[#fca5a5]'}`}>
+                <img
+                  src={activeFaction === 'luz' ? '/shaiya/faction_luz.png' : '/shaiya/faction_furia.png'}
+                  alt={translateFactionLabel(activeFaction, lang)}
+                  className="w-3.5 h-3.5 object-contain shrink-0"
+                />
                 {translateFactionLabel(activeFaction, lang)}
               </span>
             </span>

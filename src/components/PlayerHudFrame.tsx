@@ -1,6 +1,7 @@
 import React from 'react';
 import { translateClassName, translateRaceLabel } from '../i18n/gameEntities';
 import { useI18n } from '../i18n/I18nContext';
+import { getPvpRankInfo } from '../shaiya/pvpRanks';
 import { CharacterPrefix, PlayerStats } from '../types/shaiya';
 
 interface PlayerHudFrameProps {
@@ -216,6 +217,11 @@ export const PlayerHudFrame: React.FC<PlayerHudFrameProps> = ({
         }`}
       >
         <ClassInsigniaSvg classKey={classKey} isFury={isFury} />
+        <img
+          src={isFury ? '/shaiya/faction_furia.png' : '/shaiya/faction_luz.png'}
+          alt={isFury ? 'Furia' : 'Luz'}
+          className="absolute top-0 left-0 w-3.5 h-3.5 lg:w-4 lg:h-4 object-contain drop-shadow"
+        />
         <span className="absolute bottom-0 right-0 px-0.5 text-[7.5px] lg:text-[8.5px] font-shaiya-num bg-black/85 text-[#f3cd6d] border-tl border-[#7c6335] leading-tight">
           {locClass.slice(0, 3)}
         </span>
@@ -223,9 +229,28 @@ export const PlayerHudFrame: React.FC<PlayerHudFrameProps> = ({
 
       {/* Name + Level + HP/MP/SP Bars */}
       <div className="w-[106px] min-[420px]:w-28 md:w-36 lg:w-44 space-y-[2px] lg:space-y-[3px]">
-        <div className="flex items-center justify-between text-[10px] lg:text-[11px] leading-none px-0.5">
-          <span className="text-[#f3cf72] font-semibold font-shaiya-num shrink-0">{t('common.levelShort')}{player.level}</span>
-          <span className="text-[#f7f2e6] font-semibold truncate max-w-[66px] lg:max-w-[96px]">{player.name}</span>
+        <div className="flex items-center justify-between gap-1 text-[10px] lg:text-[11px] leading-none px-0.5">
+          {(() => {
+            const rankInfo = getPvpRankInfo(player.kill, player.death);
+            return (
+              <div
+                className="flex items-center gap-1 shrink-0"
+                title={`Rango PvP: ${rankInfo.title} (K:${player.kill} D:${player.death})`}
+              >
+                {rankInfo.badgeUrl && (
+                  <img
+                    src={rankInfo.badgeUrl}
+                    alt={rankInfo.title}
+                    className="h-3 lg:h-3.5 w-auto object-contain drop-shadow"
+                  />
+                )}
+                <span className="text-[#f3cf72] font-semibold">{rankInfo.title}</span>
+              </div>
+            );
+          })()}
+          <span className="text-[#f7f2e6] font-semibold truncate max-w-[68px] lg:max-w-[92px]">
+            {player.name}
+          </span>
         </div>
 
         {/* HP Bar */}

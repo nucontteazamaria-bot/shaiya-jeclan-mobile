@@ -38,12 +38,8 @@ import {
   PortalDef,
 } from '../shaiya/npcPortalData';
 import { loadShaiyaObjects, ShaiyaObjectsWorld } from '../shaiya/objectLoader';
-import {
-  loadMapSpawns,
-  MapSpawnsIndex,
-  MOB_MODEL_URLS,
-  MobModelKey,
-} from '../shaiya/spawnLoader';
+import { loadMapSpawns, MapSpawnsIndex, MOB_MODEL_URLS, MobModelKey } from '../shaiya/spawnLoader';
+import { GroundDropEntity } from '../shaiya/mobDrops';
 import { loadShaiyaTerrain, ShaiyaTerrainData } from '../shaiya/terrainLoader';
 import {
   applyWingsAttachmentTransform,
@@ -65,6 +61,7 @@ import {
   MinimapMarker,
   MountId,
   PetId,
+  ProjectedDropTag,
   ProjectedMobTag,
   ProjectedNpcTag,
   ProjectedPortalTag,
@@ -127,6 +124,7 @@ export interface WorldActionBridge {
   walkTowardPoint?: (x: number, z: number) => void;
   getAutoCombatSnapshot?: () => AutoCombatSnapshot;
   teleportTo: (x: number, z: number, destMapId?: number) => void;
+  pickupNearestDrop?: () => void;
 }
 
 export interface PlayerAppearance {
@@ -142,6 +140,7 @@ export interface PlayerAppearance {
   customGlbCostume?: CustomGlbCostumeMeta | null;
   mountId?: MountId | null;
   mounted?: boolean;
+  weaponEnchantLevel?: number;
 }
 
 interface ShaiyaWorldCanvasProps {
@@ -179,10 +178,23 @@ interface ShaiyaWorldCanvasProps {
   autoMoveMode?: 'none' | 'walk' | 'run';
   onCancelAutoMove?: () => void;
   onPvpAttackDispatch?: (targetId: string, req: AttackRequest) => void;
+  groundDrops?: GroundDropEntity[];
+  onPickupDrop?: (drop: GroundDropEntity) => void;
+  onProjectedDrops?: (drops: ProjectedDropTag[]) => void;
+  playerName?: string;
+  playerLevel?: number;
+  playerHp?: number;
+  playerMaxHp?: number;
   onCombatEvent: (ev: {
     type: 'hit' | 'kill' | 'miss' | 'no_target' | 'hurt';
     mobId?: number;
     mobName?: string;
+    mobLevel?: number;
+    modelName?: string;
+    mobX?: number;
+    mobZ?: number;
+    isBoss?: boolean;
+    isDungeon?: boolean;
     damage?: number;
     expGain?: number;
     goldGain?: number;
@@ -197,6 +209,7 @@ interface ActiveMob {
   modelKey: MobModelKey;
   modelName: string;
   passive: boolean;
+  isBoss?: boolean;
   homeX: number;
   homeZ: number;
   x: number;
@@ -307,8 +320,15 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
   autoMoveMode = 'none',
   onCancelAutoMove,
   onPvpAttackDispatch,
+  groundDrops = [],
+  onPickupDrop,
+  onProjectedDrops,
   onCombatEvent,
   bridgeRef,
+  playerName,
+  playerLevel = 1,
+  playerHp = 100,
+  playerMaxHp = 100,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const floatOverlayRef = useRef<HTMLDivElement | null>(null);
@@ -330,6 +350,14 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
   startedRef.current = started;
   const deadRef = useRef(dead);
   deadRef.current = dead;
+  const playerNameRef = useRef(playerName);
+  playerNameRef.current = playerName;
+  const playerLevelRef = useRef(playerLevel);
+  playerLevelRef.current = playerLevel;
+  const playerHpRef = useRef(playerHp);
+  playerHpRef.current = playerHp;
+  const playerMaxHpRef = useRef(playerMaxHp);
+  playerMaxHpRef.current = playerMaxHp;
   const autoMoveRef = useRef<'none' | 'walk' | 'run'>(autoMoveMode);
   autoMoveRef.current = autoMoveMode;
   const mapIdRef = useRef(mapId);
@@ -350,6 +378,8 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
   localFactionRef.current = localFaction;
   const remotePlayersRef = useRef(remotePlayers);
   remotePlayersRef.current = remotePlayers;
+  const groundDropsRef = useRef(groundDrops);
+  groundDropsRef.current = groundDrops;
   const sensRef = useRef(cameraSensitivity);
   sensRef.current = cameraSensitivity;
   const resolutionScaleRef = useRef(resolutionScale);
@@ -364,6 +394,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
   const reloadPlayerModelRef = useRef<((app: PlayerAppearance) => void) | null>(null);
   const syncCosmeticsRef = useRef<((app: PlayerAppearance) => void) | null>(null);
   const syncRemotePlayersRef = useRef<((players: PlayerNetState[]) => void) | null>(null);
+  const syncGroundDropsRef = useRef<((drops: GroundDropEntity[]) => void) | null>(null);
   const loadWorldRef = useRef<((targetMapId: number, arrX?: number, arrZ?: number) => void) | null>(null);
   const emitStartedPosRef = useRef<(() => void) | null>(null);
   const mountedMapInitRef = useRef(false);
@@ -387,6 +418,8 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
     onEmoteFeedback,
     onCancelAutoMove,
     onPvpAttackDispatch,
+    onPickupDrop,
+    onProjectedDrops,
     onCombatEvent,
   });
   cbRef.current = {
@@ -407,6 +440,8 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
     onEmoteFeedback,
     onCancelAutoMove,
     onPvpAttackDispatch,
+    onPickupDrop,
+    onProjectedDrops,
     onCombatEvent,
   };
 
@@ -425,6 +460,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
   }, [mapId, arrivalTrigger?.seq, bridgeRef]);
 
   const syncCustomGlbRef = useRef<((app: PlayerAppearance) => void) | null>(null);
+  const syncWeaponEnchantRef = useRef<((level: number) => void) | null>(null);
 
   useEffect(() => {
     reloadPlayerModelRef.current?.(appearance);
@@ -448,6 +484,10 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
   ]);
 
   useEffect(() => {
+    syncWeaponEnchantRef.current?.(appearance.weaponEnchantLevel ?? 0);
+  }, [appearance.weaponEnchantLevel]);
+
+  useEffect(() => {
     syncCustomGlbRef.current?.(appearance);
   }, [
     appearance.prefix,
@@ -457,6 +497,10 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
   useEffect(() => {
     syncRemotePlayersRef.current?.(remotePlayers);
   }, [remotePlayers]);
+
+  useEffect(() => {
+    syncGroundDropsRef.current?.(groundDrops);
+  }, [groundDrops]);
 
   useEffect(() => {
     if (started) {
@@ -531,11 +575,42 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
     targetRing.visible = false;
     worldRoot.add(targetRing);
 
+    const bossHaloGeo = new THREE.RingGeometry(0.95, 1.32, 32);
+    bossHaloGeo.rotateX(-Math.PI / 2);
+    const bossHaloMat = new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.72,
+    });
+
     const spellGroup = new THREE.Group();
     worldRoot.add(spellGroup);
 
     const mobGroup = new THREE.Group();
     worldRoot.add(mobGroup);
+
+    const dropGroup = new THREE.Group();
+    worldRoot.add(dropGroup);
+
+    const dropBoxGeo = new THREE.BoxGeometry(0.42, 0.28, 0.34);
+    const dropGoldGeo = new THREE.CylinderGeometry(0.18, 0.24, 0.22, 12);
+    const dropRingGeo = new THREE.RingGeometry(0.26, 0.4, 20);
+    dropRingGeo.rotateX(-Math.PI / 2);
+    const dropBoxMatNormal = new THREE.MeshLambertMaterial({ color: 0x8b5a2b });
+    const dropBoxMatRare = new THREE.MeshLambertMaterial({ color: 0x3b82f6, emissive: 0x1d4ed8, emissiveIntensity: 0.35 });
+    const dropBoxMatBoss = new THREE.MeshLambertMaterial({ color: 0xf59e0b, emissive: 0xd97706, emissiveIntensity: 0.55 });
+    const dropGoldMat = new THREE.MeshLambertMaterial({ color: 0xfacc15, emissive: 0xb45309, emissiveIntensity: 0.45 });
+    const dropRingMatNormal = new THREE.MeshBasicMaterial({ color: 0xe2e8f0, side: THREE.DoubleSide, transparent: true, opacity: 0.55 });
+    const dropRingMatRare = new THREE.MeshBasicMaterial({ color: 0x60a5fa, side: THREE.DoubleSide, transparent: true, opacity: 0.75 });
+    const dropRingMatBoss = new THREE.MeshBasicMaterial({ color: 0xfde047, side: THREE.DoubleSide, transparent: true, opacity: 0.9 });
+
+    interface ActiveDropMesh {
+      data: GroundDropEntity;
+      group: THREE.Group;
+      baseY: number;
+    }
+    const activeDropMeshes = new Map<string, ActiveDropMesh>();
 
     const npcGroup = new THREE.Group();
     worldRoot.add(npcGroup);
@@ -769,7 +844,10 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
         entry.baseArmorSlots = slots;
         entry.baseHiddenSlots = cSpec?.hiddenSlots ?? [];
         ent.setArmor(applyHiddenMask(entry.baseArmorSlots, entry.baseHiddenSlots, p.costumeGlbMeta));
-        if (wpn) ent.attachWeapon(wpn, p.weaponClass, p.weaponClass === '13');
+        if (wpn) {
+          ent.attachWeapon(wpn, p.weaponClass, p.weaponClass === '13');
+          ent.setWeaponEnchantLevel(p.weaponEnchantLevel ?? 0);
+        }
         if (shd) ent.attachShield(shd, p.shieldUrl?.includes('item_19_') ? '19' : p.weaponClass, true);
         if (wngMdl && wingsSpec) {
           const wEnt = new ChrEntityInstance(wngMdl, SKY_COLOR);
@@ -827,6 +905,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
         const existing = remoteEntities.get(rp.id);
         if (existing) {
           existing.data = rp;
+          existing.entity?.setWeaponEnchantLevel(rp.weaponEnchantLevel ?? 0);
           const nextKey = `${rp.prefix}:${rp.armorTier}:${rp.weaponUrl}:${rp.shieldUrl || ''}:${rp.helmetEnabled}:${rp.costumeId || ''}:${rp.wingsId || ''}:${rp.mountId || ''}`;
           if (existing.appearKey !== nextKey && !existing.loading) {
             void spawnRemoteAppearance(existing);
@@ -1029,6 +1108,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
       | null = null;
     let nextFloatId = 1;
     let lastTagsSnapshot: ProjectedMobTag[] = [];
+    let lastDropTagsSnapshot: ProjectedDropTag[] = [];
     let lastNpcTagsSnapshot: ProjectedNpcTag[] = [];
     let lastPortalTagsSnapshot: ProjectedPortalTag[] = [];
     let lastSpawnScanAt = -999;
@@ -1051,6 +1131,9 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
       tMob.hitFlashUntil = nowMs + 260;
       if (!tMob.passive) tMob.aggro = true;
       sfx.playHitImpact(appearanceRef.current.weaponClass, style);
+      if (tMob.hp > 0 && Math.random() < 0.65) {
+        sfx.playMobHurt(tMob.modelName || tMob.modelKey);
+      }
       addFloatingNum(
         crit ? `${finalDmg}!` : `${finalDmg}`,
         crit ? '#fde047' : '#ffffff',
@@ -1061,14 +1144,13 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
 
       if (tMob.hp <= 0) {
         tMob.deadStart = nowMs;
-        tMob.deadUntil = nowMs + 11000;
+        tMob.deadUntil = nowMs + (tMob.isBoss ? 25000 : 11000);
         tMob.aggro = false;
         const isOnline = shaiyaClient.online;
-        const baseExp = 95 + tMob.level * 48;
-        const expGain = isOnline ? baseExp : Math.max(35000, tMob.level * 4500);
-        const goldGain = Math.max(8, Math.round(tMob.level * 16 + Math.random() * 14));
+        const baseExp = (95 + tMob.level * 48) * (tMob.isBoss ? 4.5 : 1);
+        const expGain = Math.round(isOnline ? baseExp : Math.max(35000, tMob.level * 4500 * (tMob.isBoss ? 3.5 : 1)));
+        const goldGain = Math.max(8, Math.round((tMob.level * 16 + Math.random() * 14) * (tMob.isBoss ? 5.5 : 1)));
         sfx.playMobDeath(tMob.modelName || tMob.modelKey);
-        sfx.playItemDrop();
         addFloatingNum(
           `+${expGain} EXP`,
           '#c084fc',
@@ -1087,6 +1169,12 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
           type: 'kill',
           mobId: tMob.id,
           mobName: tMob.name,
+          mobLevel: tMob.level,
+          modelName: tMob.modelName || tMob.modelKey,
+          mobX: tMob.x,
+          mobZ: tMob.z,
+          isBoss: Boolean(tMob.isBoss),
+          isDungeon: Boolean(dungeon),
           damage: finalDmg,
           expGain,
           goldGain,
@@ -1187,6 +1275,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
 
         if (wpn) {
           ent.attachWeapon(wpn, app.weaponClass, app.weaponClass === '13');
+          ent.setWeaponEnchantLevel(app.weaponEnchantLevel ?? 0);
         }
         if (shd) {
           ent.attachShield(shd, app.shieldUrl?.includes('item_19_') ? '19' : app.weaponClass, true);
@@ -1443,6 +1532,9 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
     syncCosmeticsRef.current = (app) => {
       syncCosmeticMeshes(app);
     };
+    syncWeaponEnchantRef.current = (level) => {
+      playerEntity?.setWeaponEnchantLevel(level);
+    };
 
     const addFloatingNum = (text: string, color: string, x: number, y: number, z: number) => {
       floatingNums.push({
@@ -1503,13 +1595,18 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
         ent.group.rotation.y = sp.facing + Math.PI;
         ent.group.scale.setScalar(sp.scale);
         ent.setTint(sp.tint[0], sp.tint[1], sp.tint[2]);
+        if (sp.isBoss) {
+          const halo = new THREE.Mesh(bossHaloGeo, bossHaloMat);
+          halo.position.y = 0.08;
+          ent.group.add(halo);
+        }
         ent.group.userData = { mobId: sp.uid };
         ent.group.traverse((child: THREE.Object3D) => {
           child.userData = { mobId: sp.uid };
         });
         mobGroup.add(ent.group);
 
-        const maxHp = 95 + sp.level * 55;
+        const maxHp = Math.round((95 + sp.level * 55) * (sp.isBoss ? 4.2 : 1));
         activeMobs.set(sp.uid, {
           id: sp.uid,
           name: sp.name,
@@ -1517,6 +1614,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
           modelKey: sp.resolvedBinKey,
           modelName: sp.modelName,
           passive: sp.resolvedBinKey === 'Ctl_Cow_01' || sp.resolvedBinKey === 'Ctl_Dog_01',
+          isBoss: Boolean(sp.isBoss),
           homeX: sp.homeX,
           homeZ: sp.homeZ,
           x: sp.homeX,
@@ -1602,6 +1700,10 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
 
       for (const b of spellBolts) disposeThreeGroup(b.group);
       spellBolts.length = 0;
+      for (const dm of activeDropMeshes.values()) {
+        dropGroup.remove(dm.group);
+      }
+      activeDropMeshes.clear();
       pendingMeleeHits.length = 0;
       targetRing.visible = false;
       pendingAttack = null;
@@ -2102,6 +2204,16 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
         tip.rotation.x = Math.PI / 2;
         tip.position.z = 0.52;
         boltGroup.add(shaft, tip);
+      } else {
+        const orbMat = new THREE.MeshBasicMaterial({
+          color: _vfxCol.clone(),
+          transparent: true,
+          opacity: 0.9,
+        });
+        const coreMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+        const orb = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 10), orbMat);
+        const core = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), coreMat);
+        boltGroup.add(orb, core);
       }
       const startPos = new THREE.Vector3(playerX, playerY + 1.38, playerZ);
       boltGroup.position.copy(startPos);
@@ -2394,7 +2506,65 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
         lastSentZ = playerZ;
         cbRef.current.onPlayerMove?.(playerX, playerY, playerZ, playerYaw, 'IDLE', true);
       },
+      pickupNearestDrop: () => {
+        let bestDrop: GroundDropEntity | null = null;
+        let bestDist = 7.5;
+        for (const dm of activeDropMeshes.values()) {
+          const d = Math.hypot(dm.data.x - playerX, dm.data.z - playerZ);
+          if (d < bestDist) {
+            bestDist = d;
+            bestDrop = dm.data;
+          }
+        }
+        if (bestDrop) {
+          cbRef.current.onPickupDrop?.(bestDrop);
+        }
+      },
     };
+
+    const syncGroundDrops = (drops: GroundDropEntity[]) => {
+      const wantIds = new Set<string>();
+      for (const dr of drops) {
+        if (dr.mapId !== currentMapId) continue;
+        wantIds.add(dr.id);
+        if (!activeDropMeshes.has(dr.id)) {
+          const g = new THREE.Group();
+          const gy = getGroundY(dr.x, dr.z, playerY);
+          const bodyMat = dr.isGold
+            ? dropGoldMat
+            : dr.rarity === 'boss'
+              ? dropBoxMatBoss
+              : dr.rarity === 'rare'
+                ? dropBoxMatRare
+                : dropBoxMatNormal;
+          const bodyMesh = new THREE.Mesh(dr.isGold ? dropGoldGeo : dropBoxGeo, bodyMat);
+          bodyMesh.position.y = dr.isGold ? 0.14 : 0.18;
+          const ringMat =
+            dr.rarity === 'boss'
+              ? dropRingMatBoss
+              : dr.rarity === 'rare' || dr.isGold
+                ? dropRingMatRare
+                : dropRingMatNormal;
+          const ringMesh = new THREE.Mesh(dropRingGeo, ringMat);
+          ringMesh.position.y = 0.04;
+          g.add(bodyMesh, ringMesh);
+          g.position.set(dr.x, gy, dr.z);
+          g.userData = { dropId: dr.id };
+          bodyMesh.userData = { dropId: dr.id };
+          ringMesh.userData = { dropId: dr.id };
+          dropGroup.add(g);
+          activeDropMeshes.set(dr.id, { data: dr, group: g, baseY: gy });
+        }
+      }
+      for (const [id, entry] of activeDropMeshes.entries()) {
+        if (!wantIds.has(id)) {
+          dropGroup.remove(entry.group);
+          activeDropMeshes.delete(id);
+        }
+      }
+    };
+    syncGroundDropsRef.current = syncGroundDrops;
+    syncGroundDrops(groundDropsRef.current);
 
     // Keyboard input
     const keys = new Set<string>();
@@ -2403,6 +2573,9 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
       keys.add(e.code);
       if (e.code === 'Space' && startedRef.current) {
         bridgeRef.current?.jump();
+      }
+      if (e.code === 'KeyE' && startedRef.current) {
+        bridgeRef.current?.pickupNearestDrop?.();
       }
       if (e.code === 'Tab' && startedRef.current) {
         e.preventDefault();
@@ -2453,6 +2626,30 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
         -(localY / rect.height) * 2 + 1
       );
       raycaster.setFromCamera(ndc, camera);
+
+      // 0) Try clicking 3D ground drops or projected drop tags first
+      const dropHits = raycaster.intersectObjects(dropGroup.children, true);
+      for (const hit of dropHits) {
+        const dropId = hit.object.userData?.dropId as string | undefined;
+        if (dropId && activeDropMeshes.has(dropId)) {
+          cbRef.current.onPickupDrop?.(activeDropMeshes.get(dropId)!.data);
+          return;
+        }
+      }
+      let bestDropId: string | null = null;
+      let bestDropDist = 42;
+      for (const dtTag of lastDropTagsSnapshot) {
+        if (!dtTag.visible) continue;
+        const d = Math.hypot(localX - dtTag.screenX, localY - (dtTag.screenY + 14));
+        if (d < bestDropDist) {
+          bestDropDist = d;
+          bestDropId = dtTag.id;
+        }
+      }
+      if (bestDropId && activeDropMeshes.has(bestDropId)) {
+        cbRef.current.onPickupDrop?.(activeDropMeshes.get(bestDropId)!.data);
+        return;
+      }
 
       const npcHits = raycaster.intersectObjects(npcGroup.children, true);
       for (const hit of npcHits) {
@@ -3060,7 +3257,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
               if (stepHalf !== lastStepHalf) {
                 lastStepHalf = stepHalf;
                 const inShallow = !dungeon && gY < WATER_LEVEL - 0.05;
-                sfx.playFootstep(inShallow);
+                sfx.playFootstep(inShallow, sfx.getSurfaceForMap(currentMapId));
                 if (inShallow) {
                   effectsWorld?.spawnSwimBurst(playerX, playerZ, false);
                 }
@@ -3377,10 +3574,11 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
               mob.atkStart = nowMs;
               mob.atkUntil = nowMs + 650;
               mob.atkCount++;
-              const dmg = Math.max(4, Math.round(6 + mob.level * 2.2 + Math.random() * 5));
+              const baseDmg = Math.max(4, Math.round(6 + mob.level * 2.2 + Math.random() * 5));
+              const dmg = mob.isBoss ? Math.round(baseDmg * 1.9) : baseDmg;
               sfx.playMobAttack(mob.modelName || mob.modelKey);
               addFloatingNum(`-${dmg}`, '#f87171', playerX, playerY + 1.9, playerZ);
-              cbRef.current.onCombatEvent({ type: 'hurt', mobName: mob.name, damage: dmg });
+              cbRef.current.onCombatEvent({ type: 'hurt', mobName: mob.name, isBoss: Boolean(mob.isBoss), damage: dmg });
             }
           }
         } else {
@@ -3712,12 +3910,21 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
       eftPlayer?.update(dt, camera);
       renderer.render(scene, camera);
 
-      // Update projected mob/NPC/portal tags & minimap (~24Hz)
+      // Animate ground loot bobbing & rotation
+      for (const dm of activeDropMeshes.values()) {
+        dm.group.position.y = dm.baseY + Math.sin(nowSec * 3.1 + dm.data.x) * 0.05;
+        if (dm.group.children[0]) {
+          dm.group.children[0].rotation.y = nowSec * 1.25;
+        }
+      }
+
+      // Update projected mob/NPC/portal/drop tags & minimap (~24Hz)
       if (startedRef.current && nowMs - lastHudSync > 42) {
         lastHudSync = nowMs;
         const w = canvas.clientWidth || 1;
         const h = canvas.clientHeight || 1;
         const tags: ProjectedMobTag[] = [];
+        const dropTags: ProjectedDropTag[] = [];
         const npcTags: ProjectedNpcTag[] = [];
         const portalTags: ProjectedPortalTag[] = [];
         const markers: MinimapMarker[] = [];
@@ -3729,7 +3936,7 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
             markers.push({ id: m.id, x: m.x, z: m.z, kind: m.passive ? 'npc' : 'mob', name: m.name });
           }
           const isSel = m.id === selectedMobIdRef.current;
-          if (!isSel && dist > 28) continue;
+          if (!isSel && dist > (m.isBoss ? 44 : 28)) continue;
 
           const mobHeight = m.entity.model.height * m.scale;
           _proj.set(-m.x, m.y + mobHeight + 0.22, m.z);
@@ -3748,6 +3955,27 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
             selected: isSel,
             hitRecently: nowMs < m.hitFlashUntil,
             passive: m.passive,
+            isBoss: m.isBoss,
+          });
+        }
+
+        for (const dm of activeDropMeshes.values()) {
+          const dist = Math.hypot(dm.data.x - playerX, dm.data.z - playerZ);
+          if (dist > 34) continue;
+          _proj.set(-dm.data.x, dm.baseY + 0.55, dm.data.z);
+          _proj.project(camera);
+          const visible = _proj.z < 1 && _proj.z > -1 && Math.abs(_proj.x) < 1.12 && Math.abs(_proj.y) < 1.12;
+          dropTags.push({
+            id: dm.data.id,
+            name: dm.data.name,
+            rarity: dm.data.rarity,
+            isGold: dm.data.isGold,
+            goldAmount: dm.data.goldAmount,
+            qty: dm.data.qty,
+            screenX: (_proj.x * 0.5 + 0.5) * w,
+            screenY: (-_proj.y * 0.5 + 0.5) * h,
+            dist,
+            visible,
           });
         }
 
@@ -3808,6 +4036,32 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
 
         // Remote players projection + minimap pins
         const remoteTags: ProjectedRemotePlayerTag[] = [];
+        const livePlayerName = playerNameRef.current;
+        if (livePlayerName) {
+          const pH = playerEntity?.model.height ?? 1.75;
+          _proj.set(-playerX, playerY + pH + 0.35, playerZ);
+          _proj.project(camera);
+          const visible = _proj.z < 1 && _proj.z > -1 && Math.abs(_proj.x) < 1.15 && Math.abs(_proj.y) < 1.15;
+          remoteTags.push({
+            id: 'local-player',
+            name: livePlayerName,
+            faction: localFactionRef.current,
+            className: '',
+            level: playerLevelRef.current,
+            hp: playerHpRef.current,
+            maxHp: playerMaxHpRef.current,
+            screenX: (_proj.x * 0.5 + 0.5) * w,
+            screenY: (-_proj.y * 0.5 + 0.5) * h,
+            dist: 0,
+            visible,
+            selected: false,
+            inDuelWithMe: false,
+            inMyParty: false,
+            isEnemyFaction: false,
+            dead: Boolean(deadRef.current),
+            isMe: true,
+          } as any);
+        }
         for (const rp of remoteEntities.values()) {
           const dist = Math.hypot(rp.dispX - playerX, rp.dispZ - playerZ);
           const inParty = partyIdsRef.current.has(rp.data.id);
@@ -3846,14 +4100,18 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
             inMyParty: inParty,
             isEnemyFaction,
             dead: rp.data.dead,
+            kill: rp.data.kill ?? 0,
+            death: rp.data.death ?? 0,
           });
         }
 
         lastTagsSnapshot = tags;
+        lastDropTagsSnapshot = dropTags;
         lastRemoteTagsSnapshot = remoteTags;
         lastNpcTagsSnapshot = npcTags;
         lastPortalTagsSnapshot = portalTags;
         cbRef.current.onProjectedTags(tags);
+        cbRef.current.onProjectedDrops?.(dropTags);
         cbRef.current.onProjectedRemotePlayers?.(remoteTags);
         cbRef.current.onProjectedWorldMarkers?.(npcTags, portalTags);
         cbRef.current.onMinimapUpdate({ x: playerX, z: playerZ, yaw: playerYaw }, markers);
@@ -3945,6 +4203,19 @@ export const ShaiyaWorldCanvas: React.FC<ShaiyaWorldCanvasProps> = ({
       terrain?.dispose();
       targetRingGeo.dispose();
       targetRingMat.dispose();
+      bossHaloGeo.dispose();
+      bossHaloMat.dispose();
+      dropBoxGeo.dispose();
+      dropGoldGeo.dispose();
+      dropRingGeo.dispose();
+      dropBoxMatNormal.dispose();
+      dropBoxMatRare.dispose();
+      dropBoxMatBoss.dispose();
+      dropGoldMat.dispose();
+      dropRingMatNormal.dispose();
+      dropRingMatRare.dispose();
+      dropRingMatBoss.dispose();
+      activeDropMeshes.clear();
       rendererRef.current = null;
       resizeCanvasRef.current = null;
       renderer.dispose();

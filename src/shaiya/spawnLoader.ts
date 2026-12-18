@@ -1,3 +1,5 @@
+import { isBossMob, MAP_BOSS_ROSTER } from './mobDrops';
+
 export interface MobDefEntry {
   mobId: number;
   modelName: string;
@@ -22,6 +24,7 @@ export interface MapSpawnPoint {
   scale: number;
   tint: [number, number, number];
   groundOffset: number;
+  isBoss?: boolean;
 }
 
 export type MobModelKey =
@@ -141,7 +144,6 @@ export const MOB_MODEL_URLS: Record<MobModelKey, string> = {
   mount_v_75: '/shaiya/mount_v_75.bin',
 };
 
-// Raw maxY heights measured directly from CHR1 vertex bounds on disk
 const RAW_MODEL_HEIGHTS: Record<MobModelKey, number> = {
   Mob_Ape_01: 2.13,
   Mob_Wolf_04: 1.13,
@@ -203,36 +205,32 @@ const RAW_MODEL_HEIGHTS: Record<MobModelKey, number> = {
 
 export function resolveRealMobModelKey(rawModel: string): MobModelKey {
   const m = rawModel.toLowerCase();
-
-  // Domestic / town animals
   if (m.includes('cow') && !m.includes('newyear')) return 'Ctl_Cow_01';
   if (m.includes('newyearcow')) return 'pet_m_25';
   if (m.includes('dog') && !m.includes('maddog')) return 'Ctl_Dog_01';
 
-  // High-level Ep5/Ep6/Ep8 M_A8B8_* & cryptic dungeon bosses
   if (m.startsWith('m_a8b8_')) {
-    if (m.includes('_08') || m.includes('_23')) return 'pet_m_114'; // Megalosaurio
-    if (m.includes('_07') || m.includes('_14') || m.includes('_18') || m.includes('_24')) return 'pet_m_16'; // Sirena / Bruja
+    if (m.includes('_08') || m.includes('_23')) return 'pet_m_114';
+    if (m.includes('_07') || m.includes('_14') || m.includes('_18') || m.includes('_24')) return 'pet_m_16';
     if (m.includes('_01') || m.includes('_02') || m.includes('_03') || m.includes('_22') || m.includes('_27') || m.includes('_28') || m.includes('_29')) {
-      return m.includes('_02') || m.includes('_22') || m.includes('_29') ? 'pet_m_47' : 'pet_m_102'; // Risen Necro / Fighter
+      return m.includes('_02') || m.includes('_22') || m.includes('_29') ? 'pet_m_47' : 'pet_m_102';
     }
-    if (m.includes('_19') || m.includes('_21')) return 'pet_m_52'; // Espíritus / Fantasmas Timareu
-    if (m.includes('_05') || m.includes('_04') || m.includes('_26')) return 'pet_m_25'; // Thailant Grancuerno / Triturador
-    if (m.includes('_30') || m.includes('_31') || m.includes('_32')) return 'pet_m_87'; // Jefes / Magna
-    if (m.includes('_11')) return 'pet_m_68'; // Diosa del infierno
-    return 'pet_m_123'; // Tribu Timareu
+    if (m.includes('_19') || m.includes('_21')) return 'pet_m_52';
+    if (m.includes('_05') || m.includes('_04') || m.includes('_26')) return 'pet_m_25';
+    if (m.includes('_30') || m.includes('_31') || m.includes('_32')) return 'pet_m_87';
+    if (m.includes('_11')) return 'pet_m_68';
+    return 'pet_m_123';
   }
   if (m.startsWith('m_dr2dun') || m.includes('crypt')) {
     return m.includes('_02') ? 'pet_m_20' : 'pet_m_102';
   }
   if (m.startsWith('m_dab7')) {
-    if (m.includes('_04') || m.includes('_05')) return 'pet_m_87'; // Reina Kaizerin / Vanus
-    if (m.includes('_03')) return 'mount_v_63'; // Hormigas Servus
+    if (m.includes('_04') || m.includes('_05')) return 'pet_m_87';
+    if (m.includes('_03')) return 'mount_v_63';
     if (m.includes('_09') || m.includes('_10')) return 'pet_m_20';
     return 'pet_m_123';
   }
 
-  // Bosses & Elemental Angels
   if (m.includes('astaroth') || m.includes('rashiel') || m.includes('sphinx')) return 'pet_m_85';
   if (m.includes('apis_queen') || m.includes('queen')) return 'pet_m_87';
   if (m.includes('matem')) return 'pet_m_84';
@@ -240,7 +238,6 @@ export function resolveRealMobModelKey(rawModel: string): MobModelKey {
   if (m.includes('ereal') || m.includes('erial')) return 'pet_m_84';
   if (m.includes('phoenx') || m.includes('phoenix')) return 'pet_phoenix';
 
-  // Dragons, Wyverns, Basilisks, Hydras, Vipers, Salamanders
   if (m.includes('wyvern') || m.includes('wywern') || m.includes('firedragon') || m.includes('dragoner') || m.includes('ifrit')) {
     return 'pet_dragon';
   }
@@ -251,8 +248,7 @@ export function resolveRealMobModelKey(rawModel: string): MobModelKey {
   if (m.includes('hatch')) return 'pet_dragon';
   if (m.includes('croc') || m.includes('cro1') || m.includes('cro2') || m.includes('cro3')) return 'pet_m_5';
 
-  // Undead, Skeletons, Zombies, Ghosts, Grudges
-  if (m.includes('undead3')) return 'mount_v_58'; // Dragón esquelético / Caballero oscuro
+  if (m.includes('undead3')) return 'mount_v_58';
   if (m.includes('undead5') || m.includes('ghost') || m.includes('mare') || m.includes('nig_')) return 'pet_m_52';
   if (m.includes('undead')) return 'pet_m_102';
   if (m.includes('zomb') || m.includes('homun') || m.includes('leak')) return 'pet_m_27';
@@ -260,7 +256,6 @@ export function resolveRealMobModelKey(rawModel: string): MobModelKey {
   if (m.includes('grudge_06')) return 'Mob_Grudge_06';
   if (m.includes('grudge')) return 'Mob_Grudge_04';
 
-  // Golems & Elemental Stones
   if (m.includes('golem') || m.includes('loka') || m.includes('gstone') || m.includes('sepulcher')) {
     if (m.includes('golem2') || m.includes('golem9') || m.includes('earth') || m.includes('wind')) return 'pet_m_8';
     if (m.includes('golem10') || m.includes('water') || m.includes('loka')) return 'pet_m_9';
@@ -268,13 +263,11 @@ export function resolveRealMobModelKey(rawModel: string): MobModelKey {
     return 'pet_m_7';
   }
 
-  // Fairies, Pixies, Sylphs, Undines, Forest Plants
   if (m.includes('pexie') || m.includes('pixie') || m.includes('sylph') || m.includes('undine') || m.includes('naiad') || m.includes('arcane')) {
     return 'pet_fairy';
   }
   if (m.includes('shaiyawood') || m.includes('nepen') || m.includes('pret_')) return 'pet_m_115';
 
-  // Succubus, Witches, Harpies, Gargoyles, Beholders
   if (m.includes('witch')) return 'pet_m_21';
   if (m.includes('succubus_09') || m.includes('succubus_10') || m.includes('succubus_11') || m.includes('asmo')) return 'pet_m_77';
   if (m.includes('succubus')) return 'pet_m_47';
@@ -282,7 +275,6 @@ export function resolveRealMobModelKey(rawModel: string): MobModelKey {
   if (m.includes('harpy')) return 'pet_m_1';
   if (m.includes('gargyle') || m.includes('beholder')) return 'pet_m_88';
 
-  // Scorpions, Spiders, Arachnids, Insects, Bees, Turtles
   if (m.includes('scorp') || m.includes('scorb') || m.includes('scor_') || m.includes('spdr') || m.includes('arachne')) {
     return 'pet_m_13';
   }
@@ -290,7 +282,6 @@ export function resolveRealMobModelKey(rawModel: string): MobModelKey {
     return 'mount_v_63';
   }
 
-  // Canines, Foxes, Hellhounds
   if (m.includes('helltooth') || m.includes('destroyer')) {
     return m.includes('helltooth1') ? 'mount_v_75' : 'pet_m_98';
   }
@@ -300,14 +291,12 @@ export function resolveRealMobModelKey(rawModel: string): MobModelKey {
   }
   if (m.includes('wolf') || m.includes('elk')) return 'Mob_Wolf_04';
 
-  // Cats, Lions, Panthers, Tigers
   if (m.includes('leopard') || m.includes('jagu_01') || m.includes('jagu_03') || m.includes('jagu_04') || m.includes('jagu_06') || m.includes('jagu_07')) {
     return 'mount_panther';
   }
   if (m.includes('jagu')) return 'pet_m_78';
   if (m.includes('rend') || m.includes('cnmon')) return 'pet_m_11';
 
-  // Bears, Boars, Bulls, Toads, Birds, Mice
   if (m.includes('bear')) return 'pet_m_75';
   if (m.includes('boar')) return m.includes('04') || m.includes('05') || m.includes('06') || m.includes('07') ? 'pet_m_118' : 'pet_m_65';
   if (m.includes('bull') || m.includes('forima')) return 'pet_m_25';
@@ -315,11 +304,9 @@ export function resolveRealMobModelKey(rawModel: string): MobModelKey {
   if (m.includes('chick')) return 'pet_m_14';
   if (m.includes('mouse')) return 'pet_m_24';
 
-  // Trolls, Orcs, Dwarves, Gnomes, Goblins, Kobolds, Apes
   if (m.includes('trol') || m.includes('orc') || m.includes('dwarf') || m.includes('gnome')) return 'pet_m_20';
   if (m.includes('ape') || m.includes('kobolt') || m.includes('gbln') || m.includes('pilate')) return 'Mob_Ape_01';
 
-  // Humanoid Raiders, Pirates, Guards, Elves, Vail
   if (m.includes('guard') || m.includes('general') || m.includes('armsm') || m.includes('pirate') || m.includes('humf') || m.includes('humm')) {
     return 'pet_m_22';
   }
@@ -343,7 +330,6 @@ function getMobVisualSpec(
   const n = displayName.toLowerCase();
   const rawH = RAW_MODEL_HEIGHTS[resolvedKey] || 2.0;
 
-  // Target in-world height in meters -> divide by raw CHR1 maxY
   let targetH = 1.85;
   let tint: [number, number, number] = [1, 1, 1];
   let groundOffset = 0;
@@ -357,9 +343,9 @@ function getMobVisualSpec(
       break;
     case 'Mob_Ape_01':
       targetH = n.includes('monito') || level <= 1 ? 1.06 : level <= 5 ? 1.38 : level >= 55 ? 2.15 : 1.75;
-      if (m.includes('gbln')) tint = [0.76, 1.08, 0.72]; // duendes verdosos
-      else if (m.includes('kobolt')) tint = [0.88, 0.92, 1.15]; // kobolds azulados
-      else if (m.includes('pilate')) tint = [1.14, 0.82, 0.78]; // enanos/piratas rojizos
+      if (m.includes('gbln')) tint = [0.76, 1.08, 0.72];
+      else if (m.includes('kobolt')) tint = [0.88, 0.92, 1.15];
+      else if (m.includes('pilate')) tint = [1.14, 0.82, 0.78];
       break;
     case 'Mob_Wolf_04':
       targetH = m.includes('elk') || n.includes('antilope') ? 1.38 : level >= 35 ? 1.22 : 0.96;
@@ -464,11 +450,11 @@ function getMobVisualSpec(
       break;
     case 'pet_phoenix':
       targetH = 1.95;
-      groundOffset = -0.45; // pet_phoenix minY=0.97 -> lower slightly so it hovers ~0.45m off floor
+      groundOffset = -0.45;
       break;
     case 'mount_v_58':
       targetH = 2.65;
-      groundOffset = -0.24; // minY=0.48 -> touches ground cleanly
+      groundOffset = -0.24;
       break;
     case 'pet_m_7':
     case 'pet_m_8':
@@ -547,37 +533,11 @@ export interface MapSpawnsIndex {
   queryNear: (x: number, z: number, radius: number, limit?: number) => MapSpawnPoint[];
 }
 
-// Cities, trade hubs, guild rooms & PvP arenas where mob_spawns_X.txt is intentionally empty
 const SAFE_NO_MOB_MAPS = new Set([35, 36, 39, 40, 41, 42, 51, 52, 53, 54, 59, 60, 61, 108, 203]);
 
-const CURATED_BIOME_POOLS: Record<number, MobDefEntry[]> = {
-  // Jardín de la Diosa (Etain) - Bosque sagrado y guardianes celestiales
-  34: [
-    { mobId: 9001, modelName: 'Mob_Pexie_04', level: 48, displayName: 'Pixie del Jardín' },
-    { mobId: 9002, modelName: 'Mob_Sylph', level: 52, displayName: 'Sílfide Sagrada' },
-    { mobId: 9003, modelName: 'Mob_Undine', level: 54, displayName: 'Ondina del Manantial' },
-    { mobId: 9004, modelName: 'Mob_Shaiyawood_01', level: 56, displayName: 'Espíritu del Bosque' },
-    { mobId: 9005, modelName: 'Mob_matem_01', level: 60, displayName: 'Serafín Guardián' },
-    { mobId: 9006, modelName: 'Mob_Golem11', level: 64, displayName: 'Gólem Dorado de Etain' },
-  ],
-  // Santuario de Jqwust (Crypt / High-level dungeon)
-  73: [
-    { mobId: 9031, modelName: 'Mob_Undead3_01', level: 70, displayName: 'Dragón Óseo de Jqwust' },
-    { mobId: 9032, modelName: 'Mob_Undead7_01', level: 68, displayName: 'Espectro de la Cripta' },
-    { mobId: 9033, modelName: 'Mob_Ghost', level: 69, displayName: 'Ánima del Santuario' },
-    { mobId: 9034, modelName: 'Mob_astaroth_01', level: 75, displayName: 'Archiguardián Jqwust' },
-  ],
-  // Mansión Secreta
-  90: [
-    { mobId: 9041, modelName: 'Mob_Succubus_05', level: 58, displayName: 'Dama de la Mansión' },
-    { mobId: 9042, modelName: 'Mob_Ghost_01', level: 56, displayName: 'Espectro Noble' },
-    { mobId: 9043, modelName: 'Mob_Wolf_10', level: 55, displayName: 'Sabueso Fantasmal' },
-    { mobId: 9044, modelName: 'Mob_Guard03', level: 60, displayName: 'Caballero Maldito' },
-  ],
-};
-
-function isValidFallbackMob(d: MobDefEntry): boolean {
-  if (d.level <= 0) return false;
+function isValidRealMob(d: MobDefEntry): boolean {
+  const isDungeonSpecialBoss = d.mobId === 779 || d.mobId === 808;
+  if (d.level <= 0 && !isDungeonSpecialBoss) return false;
   const m = d.modelName.toLowerCase();
   if (
     m.includes('cow') ||
@@ -645,9 +605,11 @@ export async function loadMapSpawns(hHalf: number, mapId = 1): Promise<MapSpawns
       if (!Number.isFinite(mobId) || !Number.isFinite(x1) || !Number.isFinite(z1)) continue;
 
       const def = mobDefs.get(mobId);
-      const modelName = def?.modelName ?? 'Mob_Wolf_04';
-      const name = def?.displayName ?? 'Bestia del Bosque';
-      const level = def?.level ?? 2;
+      if (!def || !isValidRealMob(def)) continue; // 100% strict real Shaiya mob check from table!
+      const modelName = def.modelName;
+      const name = def.displayName;
+      const level = def.level > 0 ? def.level : mobId === 808 ? 24 : 22;
+      const boss = isBossMob(mobId, name, modelName, level);
       const resolvedBinKey = resolveRealMobModelKey(modelName);
       const spec = getMobVisualSpec(modelName, name, level, resolvedBinKey);
 
@@ -674,56 +636,96 @@ export async function loadMapSpawns(hHalf: number, mapId = 1): Promise<MapSpawns
           x2,
           z2,
           facing: w * Math.PI * 2,
-          scale: spec.scale,
+          scale: boss ? spec.scale * 1.24 : spec.scale,
           tint: spec.tint,
           groundOffset: spec.groundOffset,
+          isBoss: boss,
         });
       }
     }
   }
 
-  // Fallback deterministic spawns ONLY for combat maps without static spawn files
+  // 100% Real Shaiya Mobs fallback for maps lacking mob_spawns_<id>.txt files (no invented or dummy IDs)
   if (spawns.length === 0 && !SAFE_NO_MOB_MAPS.has(mapId)) {
-    const curated = CURATED_BIOME_POOLS[mapId];
-    let fallbackPool: MobDefEntry[] = curated ?? [];
-    if (fallbackPool.length === 0) {
-      // Pick a distinct 6-species biome theme deterministic per mapId & level range
-      const valid = Array.from(mobDefs.values()).filter(isValidFallbackMob);
-      const targetMinLv = Math.max(5, Math.min(72, Math.round(mapId * 0.6)));
-      const levelBand = valid.filter((d) => d.level >= targetMinLv - 10 && d.level <= targetMinLv + 18);
-      const source = levelBand.length >= 12 ? levelBand : valid;
-      const byBin = new Map<MobModelKey, MobDefEntry[]>();
-      for (const d of source) {
-        const k = resolveRealMobModelKey(d.modelName);
-        if (!byBin.has(k)) byBin.set(k, []);
-        byBin.get(k)!.push(d);
-      }
-      const distinctGroups = Array.from(byBin.values());
-      if (distinctGroups.length > 0) {
-        const picked: MobDefEntry[] = [];
-        for (let g = 0; g < Math.min(6, distinctGroups.length); g++) {
-          const gi = ((mapId * 7 + g * 5) >>> 0) % distinctGroups.length;
-          const group = distinctGroups[gi];
-          const di = ((mapId * 13 + g) >>> 0) % group.length;
-          picked.push(group[di]);
-        }
-        fallbackPool = picked;
-      } else {
-        fallbackPool = [
-          { mobId: 101, modelName: 'Mob_Wolf_04', level: 12, displayName: 'Lobo Salvaje' },
-          { mobId: 102, modelName: 'Mob_Ape_01', level: 16, displayName: 'Guerrero Duende' },
-          { mobId: 103, modelName: 'Mob_Pexie_04', level: 24, displayName: 'Hada Guardiana' },
-          { mobId: 104, modelName: 'Mob_Golem10', level: 32, displayName: 'Gólem Elemental' },
-        ];
-      }
+    const validMobEntries = Array.from(mobDefs.values()).filter(isValidRealMob);
+
+    // Map-specific ID ranges mapped directly to canonical Shaiya zones and dungeons
+    let rangeFilter = (d: MobDefEntry) => d.level >= 1 && d.level <= 85;
+    if (mapId === 3 || mapId === 4 || mapId === 82) {
+      rangeFilter = (d) => d.mobId >= 1150 && d.mobId <= 1160;
+    } else if (mapId === 5 || mapId === 106 || mapId === 107) {
+      rangeFilter = (d) => d.mobId >= 1060 && d.mobId <= 1075;
+    } else if (mapId === 6 || mapId === 300) {
+      rangeFilter = (d) => d.mobId >= 300 && d.mobId <= 325;
+    } else if (mapId === 7 || mapId === 71) {
+      rangeFilter = (d) => d.mobId >= 2800 && d.mobId <= 2900;
+    } else if (mapId === 9 || mapId === 10 || mapId === 11 || mapId === 14 || mapId === 15) {
+      rangeFilter = (d) => d.mobId >= 910 && d.mobId <= 945;
+    } else if (mapId === 12 || mapId === 83) {
+      rangeFilter = (d) => d.mobId >= 760 && d.mobId <= 799;
+    } else if (mapId === 13 || mapId === 84) {
+      rangeFilter = (d) => d.mobId >= 820 && d.mobId <= 861;
+    } else if (mapId === 16 || mapId === 17) {
+      rangeFilter = (d) => d.mobId >= 950 && d.mobId <= 975;
+    } else if (mapId === 21 || mapId === 22 || mapId === 23) {
+      rangeFilter = (d) => d.mobId >= 2000 && d.mobId <= 2050;
+    } else if (mapId === 26 || mapId === 64) {
+      rangeFilter = (d) => d.mobId >= 1090 && d.mobId <= 1100;
+    } else if (mapId === 31 || mapId === 32) {
+      rangeFilter = (d) => d.mobId >= 1000 && d.mobId <= 1015;
+    } else if (mapId === 33 || mapId === 34 || mapId === 65 || mapId === 66 || mapId === 67) {
+      rangeFilter = (d) => d.mobId >= 1250 && d.mobId <= 1265;
+    } else if (mapId === 37) {
+      rangeFilter = (d) => d.mobId >= 850 && d.mobId <= 890;
+    } else if (mapId === 38) {
+      rangeFilter = (d) => d.mobId >= 340 && d.mobId <= 355;
+    } else if (mapId === 43 || mapId === 44) {
+      rangeFilter = (d) => d.mobId >= 1300 && d.mobId <= 1465;
+    } else if (mapId === 45 || mapId === 46 || mapId === 128) {
+      rangeFilter = (d) => d.mobId >= 1500 && d.mobId <= 1580;
+    } else if (mapId === 47 || mapId === 109) {
+      rangeFilter = (d) => d.mobId >= 1600 && d.mobId <= 1650;
+    } else if (mapId === 50 || mapId === 74 || mapId === 108 || mapId === 129) {
+      rangeFilter = (d) => d.mobId >= 2400 && d.mobId <= 2420;
+    } else if (mapId === 55 || mapId === 56 || mapId === 57 || mapId === 86 || mapId === 87 || mapId === 88 || mapId === 89) {
+      rangeFilter = (d) => d.mobId >= 1700 && d.mobId <= 1850;
+    } else if (mapId === 62 || mapId === 63) {
+      rangeFilter = (d) => d.mobId >= 3100 && d.mobId <= 3160;
+    } else if (mapId === 70 || mapId === 79) {
+      rangeFilter = (d) => d.mobId >= 2900 && d.mobId <= 2990;
+    } else if (mapId === 72) {
+      rangeFilter = (d) => d.mobId >= 3500 && d.mobId <= 3570;
+    } else if (mapId === 73 || mapId === 77 || mapId === 78) {
+      rangeFilter = (d) => d.mobId >= 3180 && d.mobId <= 3220;
+    } else if (mapId === 75 || mapId === 127) {
+      rangeFilter = (d) => d.mobId >= 3380 && d.mobId <= 3390;
+    } else if (mapId === 76) {
+      rangeFilter = (d) => d.mobId >= 3280 && d.mobId <= 3300;
+    } else if (mapId === 80 || mapId === 81) {
+      rangeFilter = (d) => d.mobId >= 3300 && d.mobId <= 3350;
+    } else if (mapId === 92 || mapId === 93 || mapId === 94 || mapId === 95 || mapId === 102 || mapId === 103 || mapId === 104 || mapId === 105) {
+      rangeFilter = (d) => d.mobId >= 1020 && d.mobId <= 1120;
+    } else if (mapId === 117 || mapId === 118) {
+      rangeFilter = (d) => d.mobId >= 3354 && d.mobId <= 3430;
+    } else if (mapId === 200 || mapId === 201) {
+      rangeFilter = (d) => d.mobId >= 500 && d.mobId <= 650;
+    } else {
+      const targetLv = Math.max(5, Math.min(80, Math.round(mapId * 0.65)));
+      rangeFilter = (d) => d.level >= targetLv - 8 && d.level <= targetLv + 10;
     }
 
-    const isGarden = mapId === 34;
-    const minDist = isGarden ? 20 : 26;
-    const span = isGarden ? 38 : Math.max(48, Math.min(hHalf * 0.42, 220));
-    const totalMobs = isGarden ? 18 : 26;
+    let fallbackPool = validMobEntries.filter(rangeFilter);
+    if (fallbackPool.length === 0) {
+      fallbackPool = validMobEntries;
+    }
+
+    const isDungeon = mapId <= 34 || (mapId >= 55 && mapId <= 63) || (mapId >= 65 && mapId <= 73) || (mapId >= 77 && mapId <= 79) || (mapId >= 82 && mapId <= 90) || (mapId >= 106 && mapId <= 107) || (mapId >= 117 && mapId <= 118) || mapId >= 200;
+    const minDist = isDungeon ? 16 : 24;
+    const span = isDungeon ? 45 : Math.max(50, Math.min(hHalf * 0.45, 220));
+    const totalMobs = isDungeon ? 16 : 24;
+
     for (let i = 0; i < totalMobs; i++) {
-      let sd = (((mapId + 17) * 2654435761 + i * 747796405) >>> 0);
+      let sd = (((mapId + 31) * 2654435761 + i * 747796405) >>> 0);
       sd = (Math.imul(sd, 1103515245) + 12345) & 0x7fffffff;
       const ang = (sd / 2147483648) * Math.PI * 2;
       sd = (Math.imul(sd, 1103515245) + 12345) & 0x7fffffff;
@@ -734,10 +736,12 @@ export async function loadMapSpawns(hHalf: number, mapId = 1): Promise<MapSpawns
       const facing = (sd / 2147483648) * Math.PI * 2;
 
       const resolvedBinKey = resolveRealMobModelKey(pick.modelName);
-      const level = Math.max(pick.level, Math.min(78, Math.max(5, Math.round(mapId * 0.65 + (i % 6)))));
+      const level = pick.level > 0 ? pick.level : pick.mobId === 808 ? 24 : 22;
+      const boss = isBossMob(pick.mobId, pick.displayName, pick.modelName, level);
       const spec = getMobVisualSpec(pick.modelName, pick.displayName, level, resolvedBinKey);
       const hx = Math.cos(ang) * dist;
       const hz = Math.sin(ang) * dist;
+
       spawns.push({
         uid: i + 1,
         mobId: pick.mobId,
@@ -752,9 +756,57 @@ export async function loadMapSpawns(hHalf: number, mapId = 1): Promise<MapSpawns
         x2: hx + 10,
         z2: hz + 10,
         facing,
-        scale: spec.scale,
+        scale: boss ? spec.scale * 1.24 : spec.scale,
         tint: spec.tint,
         groundOffset: spec.groundOffset,
+        isBoss: boss,
+      });
+    }
+  }
+
+  // Ensure every map & dungeon always contains its canonical Map/Dungeon Bosses
+  if (!SAFE_NO_MOB_MAPS.has(mapId)) {
+    const bossRoster = MAP_BOSS_ROSTER[mapId] ?? [];
+    let nextUid = spawns.reduce((mx, s) => Math.max(mx, s.uid), 0) + 1;
+    // Use centroid of existing spawns (or origin for dungeons/centered maps) so dungeon bosses sit inside playable room bounds
+    let anchorX = 0;
+    let anchorZ = 0;
+    if (spawns.length > 0) {
+      const sample = spawns.slice(0, Math.min(24, spawns.length));
+      anchorX = sample.reduce((s, p) => s + p.homeX, 0) / sample.length;
+      anchorZ = sample.reduce((s, p) => s + p.homeZ, 0) / sample.length;
+      if (Math.hypot(anchorX, anchorZ) > hHalf * 0.85) {
+        anchorX = 0;
+        anchorZ = 0;
+      }
+    }
+    for (const bSpec of bossRoster) {
+      if (spawns.some((s) => s.mobId === bSpec.mobId)) continue;
+      const def = mobDefs.get(bSpec.mobId);
+      if (!def) continue;
+      const level = def.level > 0 ? def.level : bSpec.mobId === 808 ? 24 : 22;
+      const resolvedBinKey = resolveRealMobModelKey(def.modelName);
+      const spec = getMobVisualSpec(def.modelName, def.displayName, level, resolvedBinKey);
+      const bx = Math.max(-hHalf + 14, Math.min(hHalf - 14, anchorX + bSpec.offsetX));
+      const bz = Math.max(-hHalf + 14, Math.min(hHalf - 14, anchorZ + bSpec.offsetZ));
+      spawns.push({
+        uid: nextUid++,
+        mobId: def.mobId,
+        modelName: def.modelName,
+        resolvedBinKey,
+        name: def.displayName,
+        level,
+        homeX: bx,
+        homeZ: bz,
+        x1: bx - 8,
+        z1: bz - 8,
+        x2: bx + 8,
+        z2: bz + 8,
+        facing: Math.PI * 0.75,
+        scale: spec.scale * (bSpec.scaleBoost ?? 1.3),
+        tint: spec.tint,
+        groundOffset: spec.groundOffset,
+        isBoss: true,
       });
     }
   }
